@@ -25,20 +25,32 @@ class CDP:
         with self._lock:
             self._id += 1
             mid = self._id
-            self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
-            deadline = time.time() + (timeout or self.timeout)
-            while time.time() < deadline:
-                try:
-                    msg = json.loads(self.ws.recv())
-                except websocket.WebSocketTimeoutException:
-                    continue
-                except Exception:  # noqa: BLE001
-                    continue
-                if msg.get("id") == mid:
-                    if "error" in msg:
-                        raise CDPError(f"{method}: {msg['error']}")
-                    return msg
-            raise TimeoutError(f"CDP {method} 超时")
+            budget = self.timeout if timeout is None else timeout
+            deadline = time.monotonic() + max(0, budget)
+            previous_timeout = self.ws.gettimeout()
+            try:
+                self.ws.settimeout(max(0.001, deadline - time.monotonic()))
+                self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+                while time.monotonic() < deadline:
+                    self.ws.settimeout(max(0.001, deadline - time.monotonic()))
+                    try:
+                        raw = self.ws.recv()
+                        if not raw:
+                            raise CDPError(f"CDP {method} 连接已关闭")
+                        msg = json.loads(raw)
+                    except websocket.WebSocketTimeoutException:
+                        continue
+                    except (websocket.WebSocketConnectionClosedException, OSError) as exc:
+                        raise CDPError(f"CDP {method} 连接已断开") from exc
+                    except (ValueError, UnicodeError):
+                        continue
+                    if msg.get("id") == mid:
+                        if "error" in msg:
+                            raise CDPError(f"{method}: {msg['error']}")
+                        return msg
+                raise TimeoutError(f"CDP {method} 超时")
+            finally:
+                self.ws.settimeout(previous_timeout)
 
     def js(self, expr: str, await_promise: bool = False, timeout: float | None = None):
         r = self.send("Runtime.evaluate",

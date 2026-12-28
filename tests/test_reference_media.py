@@ -125,6 +125,9 @@ with tempfile.TemporaryDirectory() as home:
         def getlist(self, key):
             return self.files.get(key, [])
 
+        async def close(self):
+            self.closed = True
+
     class FakeUpload:
         def __init__(self, content, content_type):
             self.content, self.content_type = content, content_type
@@ -151,6 +154,7 @@ with tempfile.TemporaryDirectory() as home:
                          "audio": [FakeUpload(MP3, "audio/mpeg")]},
                         prompt="x", **{"async": True})
         assert asyncio.run(app.images_edits(FakeMultipart(form), None)) == {"ok": True}
+        assert form.closed
         assert app._reference_kinds(captured["refs"]) == ["image", "video", "audio"]
         assert "1 段视频" in captured["prompt"]
 

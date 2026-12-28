@@ -103,6 +103,9 @@ class FakeForm(dict):
     def getlist(self, key):
         return self._images if key == "image" else []
 
+    async def close(self):
+        self.closed = True
+
 
 class FakeMultipartRequest:
     headers = {"content-type": "multipart/form-data; boundary=test"}
@@ -163,6 +166,7 @@ oversized_request = FakeMultipartRequest(FakeForm(
     [oversized], prompt="x", **{"async": True}))
 asyncio.run(expect_endpoint_400(oversized_request, f"{app.MAX_REFERENCE_IMAGE_BYTES // (1024 * 1024)} MiB"))
 assert oversized.read_limit == app.MAX_REFERENCE_IMAGE_BYTES + 1
+assert oversized_request.value.closed
 assert oversized_request.form_options == {
     "max_files": app.MAX_REFERENCE_IMAGES, "max_fields": 20}
 

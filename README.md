@@ -1,5 +1,7 @@
 # MUSE2API
 
+维护者：[Breeze-mi](https://github.com/Breeze-mi) · [项目仓库](https://github.com/Breeze-mi/muse2api)
+
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python" alt="Python Version" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi" alt="FastAPI" />
@@ -141,7 +143,7 @@ Extension 1.0.3 requires a manual reload in every browser profile. Update checks
 
 1. **克隆代码并进入目录**：
    ```bash
-   git clone https://github.com/czg86389-hub/muse2api.git
+   git clone https://github.com/Breeze-mi/muse2api.git
    cd muse2api
    ```
 
@@ -253,7 +255,7 @@ Extension 1.0.3 requires a manual reload in every browser profile. Update checks
 
 2. **创建虚拟环境并安装依赖**（CMD 或 PowerShell）：
    ```bat
-   git clone https://github.com/czg86389-hub/muse2api.git
+   git clone https://github.com/Breeze-mi/muse2api.git
    cd muse2api
    python -m venv venv
    venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -296,11 +298,11 @@ Extension 1.0.3 requires a manual reload in every browser profile. Update checks
 
 ## 🧩 账号导入（Chrome 扩展 / 油猴脚本）
 
-> **v1.6.6 用户请务必手动升级插件：Chrome/Edge 扩展最低 1.0.2，油猴脚本最低 1.1.2。**
-> 服务端更新不会自动替换已加载的扩展。下载本 Release 的 ZIP，覆盖原扩展目录文件，在 chrome://extensions / edge://extensions 点击“重新加载”；不同个人资料分别升级。弹窗标题旁应显示 **v1.0.2**。
-> [下载扩展 1.0.2](https://github.com/czg86389-hub/muse2api/releases/download/v1.6.6/muse2api-chrome-extension-v1.6.6.zip)。只有 hatch_sess 是导入必要项；hatch_vml 和 hatch_gw 缺失不能据此判定未登录。重新导入后再点击账号“测试”。
+> 当前源码附带 Chrome/Edge 扩展 **1.0.3**、油猴脚本 **1.1.2**。
+> 服务端更新不会自动替换已加载的扩展。更新原扩展目录文件后，在 chrome://extensions / edge://extensions 点击“重新加载”；不同个人资料分别更新。弹窗标题旁应显示 **v1.0.3**。
+> 扩展随源码提供于 `extension/`，也可从管理页下载扩展 ZIP。只有 hatch_sess 是导入必要项；hatch_vml 和 hatch_gw 缺失不能据此判定未登录。重新导入后再点击账号“测试”。
 >
-> **Manual extension upgrade required:** extension 1.0.2+ / userscript 1.1.2+. A server update does not upgrade unpacked extensions. Replace files in the original folder and click Reload, separately for every browser profile.
+> **Bundled versions:** extension 1.0.3 / userscript 1.1.2. A server update does not upgrade unpacked extensions. Replace files in the original folder and click Reload, separately for every browser profile.
 
 
 ### 方式 A：Chrome / Edge 扩展
@@ -315,7 +317,7 @@ Extension 1.0.3 requires a manual reload in every browser profile. Update checks
 ### 方式 B：Tampermonkey 油猴脚本（跨浏览器免安装扩展）
 对于不想开启开发者模式或使用 Firefox / Safari 的用户，推荐直接使用油猴脚本一键安装：
 
-👉 **[⚡ 点击一键安装油猴脚本 (Raw UserJS)](https://raw.githubusercontent.com/czg86389-hub/muse2api/main/tools/muse2api_cookie_importer.user.js)**
+👉 **[⚡ 点击一键安装油猴脚本 (Raw UserJS)](https://raw.githubusercontent.com/Breeze-mi/muse2api/main/tools/muse2api_cookie_importer.user.js)**
 
 1. 在浏览器安装 [Tampermonkey](https://www.tampermonkey.net/) 插件。
 2. 点击上方 **「⚡ 点击一键安装油猴脚本」** 链接，Tampermonkey 将自动弹出安装窗口，点击「安装」即可（无需手动复制粘贴代码）。
@@ -481,6 +483,34 @@ curl -X POST "http://localhost:18610/v1/images/edits" \
   -F "image=@style.png"
 ```
 
+### 2.1 创作工作台与账号管理
+
+管理台首次跟随系统主题；点击右上角月亮/太阳按钮即可切换日间、夜间，并保存选择。账号池可切换卡片/表格视图，支持搜索、状态筛选、额度排序及 TXT/JSON Cookie 文件导入。创作工作台开放多图片、视频与音频素材上传，并提供角色定妆、对白、动作、编辑和续拍模板。
+
+视频接口同时接受 JSON / multipart，支持单图 `input_reference`、多图 `images`，以及视频编辑 `/v1/videos/edits`、续拍 `/v1/videos/extensions` 与兼容改编 `/v1/videos/{task_id}/remix`。这些接口由 Muse 网页执行，兼容常用格式；`file_id` 和官方角色库尚未实现。
+
+项目对比、完整示例、短剧工作流程和后续优化见 [PROJECT_IMPROVEMENTS.md](PROJECT_IMPROVEMENTS.md)。
+
+OpenAI 格式与参数的实际支持范围见 [OPENAI_COMPATIBILITY.md](OPENAI_COMPATIBILITY.md)。网页接口无法实施全部官方参数；`n` 不代表参考图数量，多图生视频继续使用 `images`，视频编辑、续拍与旁聊保持原实现。
+
+对话请求的 `tools`、`tool_choice` 只作为兼容参数接收，始终忽略工具声明，返回普通正文；不支持依赖 `tool_calls` 的自主 Agent。此前的实验性伪工具调用注入/解析已移除，`MUSE2API_TOOL_PROTOCOL` 不再启用该功能。
+
+已修复 [#108](https://github.com/czg86389-hub/muse2api/issues/108) 描述的 Markdown 格式丢失：从助手气泡 HTML 还原标题、列表、代码块、表格、引用与链接；流式按稳定格式块增量输出，避免网页重渲染时重复追加。实现边界和验证见 [MARKDOWN_PRESERVATION.md](MARKDOWN_PRESERVATION.md)。
+
+### 2.2 继续上次生成的旁聊
+
+管理台的图片、视频测试页默认选择「继续上一次生成所在的旁聊」，两者共用上一次成功任务的记录；首次生成会新建，也可以手动选择「新建旁聊」。记录保存在当前浏览器中，按服务来源与 API Key 隔离。更新前的任务没有旁聊信息，需要先完成一次新生成。
+
+图片任务接口 `POST /v1/images/tasks`、图片生成/编辑接口和视频接口都支持以下可选字段：
+
+- `previous_task_id`：上一次已完成的图片或视频任务 ID，自动沿用其旁聊与所属账号。
+- `thread_id` + `account_id`：直接指定已有旁聊 ID（或 `https://muse.ai/thread/...` 链接）和账号；不能同时传 `previous_task_id`。
+- 不传旁聊字段：新建旁聊。成功结果返回 `thread_id`、`thread_url`；同步图片响应还返回所属 `account`。
+
+例如创建视频时传 `{"prompt":"让刚才的小猫继续向前走", "duration":5, "previous_task_id":"task_上次任务ID"}`。继续旁聊会保留历史上下文，沿用原账号，不自动换号或重复提交；旁聊不可访问、仍在生成或账号不可用时返回错误。
+
+图片与视频队列分别最多容纳 8 个待完成任务，满后返回 HTTP 429。页面状态查询失败会显示「状态查询中断」，任务可能仍在服务端执行，请到任务记录查看，避免重复提交。
+
 ### 3. 文生视频 / 图生视频（Videos）
 
 - **第一步：创建生成任务**
@@ -639,54 +669,15 @@ python3 tools/build_admin.py --check
 
 ---
 
-## 👥 贡献者致谢 (Contributors)
+## 维护者
 
-<p align="center">
-  <a href="https://github.com/czg86389-hub/muse2api/graphs/contributors">
-    <img src="web/contributors.svg" width="100%" alt="MUSE2API All 34 Contributors" />
-  </a>
-</p>
-
-感谢以下开发者对 MUSE2API 的代码贡献、问题定位与功能优化（按合入顺序排列）：
-
-- <img src="https://avatars.githubusercontent.com/u/99266074?s=48&v=4" width="20" height="20" align="absmiddle" alt="@cpt-kenvie" /> **[@cpt-kenvie](https://github.com/cpt-kenvie)** (PR [#2](https://github.com/czg86389-hub/muse2api/pull/2)) —— 修复 Docker Compose 读取 `.env` 环境变量与示例配置覆盖问题
-- <img src="https://avatars.githubusercontent.com/u/98939852?s=48&v=4" width="20" height="20" align="absmiddle" alt="@djs-91" /> **[@djs-91](https://github.com/djs-91)** (PR [#9](https://github.com/czg86389-hub/muse2api/pull/9)) —— 修复未配置 `MUSE2API_PUBLIC_BASE` 时 Base URL 坍缩导致管理页地址解析异常
-- <img src="https://avatars.githubusercontent.com/u/59594712?s=48&v=4" width="20" height="20" align="absmiddle" alt="@toby-bridges" /> **[@toby-bridges](https://github.com/toby-bridges)** (PR [#8](https://github.com/czg86389-hub/muse2api/pull/8)) —— 适配 muse.ai 现网中文 UI、修复附件上传确认与 Stop 状态误判、强化视频成品与封面防误选
-- <img src="https://avatars.githubusercontent.com/u/124897774?s=48&v=4" width="20" height="20" align="absmiddle" alt="@LF2023" /> **[@LF2023](https://github.com/LF2023)** (PR [#18](https://github.com/czg86389-hub/muse2api/pull/18)) —— 修复视频生成仅凭 tid 命中封面静帧问题，规范预期匹配与防误选机制
-- <img src="https://avatars.githubusercontent.com/u/66822162?s=48&v=4" width="20" height="20" align="absmiddle" alt="@wuliaolaozi" /> **[@wuliaolaozi](https://github.com/wuliaolaozi)** (PR [#27](https://github.com/czg86389-hub/muse2api/pull/27)) —— 适配中英文额度查询，修复额度读取与管理页错误提示
-- <img src="https://avatars.githubusercontent.com/u/43057312?s=48&v=4" width="20" height="20" align="absmiddle" alt="@CarloCPP" /> **[@CarloCPP](https://github.com/CarloCPP)** (PR [#6](https://github.com/czg86389-hub/muse2api/pull/6), [#26](https://github.com/czg86389-hub/muse2api/pull/26)) —— 贡献 Tampermonkey 油猴一键导号脚本、放宽必要 Cookie 校验至 session 凭证与一键安装
-- <img src="https://avatars.githubusercontent.com/u/7593131?s=48&v=4" width="20" height="20" align="absmiddle" alt="@gr219" /> **[@gr219](https://github.com/gr219)** (PR [#31](https://github.com/czg86389-hub/muse2api/pull/31)) —— 为管理后台及 Chrome 扩展提供中英文国际化双语动态切换支持
-- <img src="https://avatars.githubusercontent.com/u/169969531?s=48&v=4" width="20" height="20" align="absmiddle" alt="@Yeadon8888" /> **[@Yeadon8888](https://github.com/Yeadon8888)** (PR [#32](https://github.com/czg86389-hub/muse2api/pull/32), [#60](https://github.com/czg86389-hub/muse2api/pull/60)) —— 增加有序多参考图生图/编辑/图生视频支持，保留未分配会话响应中的 Cookie 轮换
-- <img src="https://avatars.githubusercontent.com/u/36265525?s=48&v=4" width="20" height="20" align="absmiddle" alt="@pandalaohe" /> **[@pandalaohe](https://github.com/pandalaohe)** (PR [#24](https://github.com/czg86389-hub/muse2api/pull/24)) —— 提供参考图本地文件与私网 URL 安全策略、重定向复查和 DNS 重绑定防护
-- <img src="https://avatars.githubusercontent.com/u/74436633?s=48&v=4" width="20" height="20" align="absmiddle" alt="@QuartzWarrior" /> **[@QuartzWarrior](https://github.com/QuartzWarrior)** (PR [#25](https://github.com/czg86389-hub/muse2api/pull/25)) —— 贡献账号独立 HTTP 代理基础、认证转接、配置界面与隔离回归测试
-- <img src="https://avatars.githubusercontent.com/u/205754028?s=48&v=4" width="20" height="20" align="absmiddle" alt="@Roins-hub" /> **[@Roins-hub](https://github.com/Roins-hub)** (PR [#40](https://github.com/czg86389-hub/muse2api/pull/40)) —— 新版 Muse 输入区兼容、视频/音频/文档参考素材支持
-- <img src="https://avatars.githubusercontent.com/u/48200602?s=48&v=4" width="20" height="20" align="absmiddle" alt="@WXJJ0520" /> **[@WXJJ0520](https://github.com/WXJJ0520)** (PR [#48](https://github.com/czg86389-hub/muse2api/pull/48)) —— 限定当前输入区域的发送按钮，修复侧栏历史误匹配并增加真实 Chromium 回归
-- <img src="https://avatars.githubusercontent.com/u/60731384?s=48&v=4" width="20" height="20" align="absmiddle" alt="@ALight777" /> **[@ALight777](https://github.com/ALight777)** (PR [#51](https://github.com/czg86389-hub/muse2api/pull/51), [#55](https://github.com/czg86389-hub/muse2api/pull/55), [#57](https://github.com/czg86389-hub/muse2api/pull/57), [#58](https://github.com/czg86389-hub/muse2api/pull/58)) —— 当前窗口 Cookie 存储区隔离、独立排队预算、真实版本报告与只读更新检查、视频缩略图
-- <img src="https://avatars.githubusercontent.com/u/114595163?s=48&v=4" width="20" height="20" align="absmiddle" alt="@Aster110" /> **[@Aster110](https://github.com/Aster110)** (PR [#66](https://github.com/czg86389-hub/muse2api/pull/66), [#67](https://github.com/czg86389-hub/muse2api/pull/67)) —— 补充小内存 VPS 与前置双 Key 网关部署要点，新增可选的对话用量估算（`MUSE2API_ESTIMATE_USAGE`）及离线单测
-- <img src="https://avatars.githubusercontent.com/u/33584939?s=48&v=4" width="20" height="20" align="absmiddle" alt="@hikenshi" /> **[@hikenshi](https://github.com/hikenshi)** (Issue [#68](https://github.com/czg86389-hub/muse2api/issues/68)) —— 排查并定位 Docker 环境下 Chromium / `chrome_crashpad` 僵尸进程累积问题并提供根因修复方案
-- <img src="https://avatars.githubusercontent.com/u/291273753?s=48&v=4" width="20" height="20" align="absmiddle" alt="@The-Roundtable-king" /> **[@The-Roundtable-king](https://github.com/The-Roundtable-king)** (PR [#65](https://github.com/czg86389-hub/muse2api/pull/65)) —— 新增 Anthropic `/v1/messages` 纯文本对话兼容端点、`x-api-key` 鉴权与离线回归测试
-- <img src="https://avatars.githubusercontent.com/u/97792708?s=48&v=4" width="20" height="20" align="absmiddle" alt="@mianfeikejiwl" /> **[@mianfeikejiwl](https://github.com/mianfeikejiwl)** (PR [#72](https://github.com/czg86389-hub/muse2api/pull/72)) —— 新增 OpenAI Videos 兼容的 `GET`/`HEAD /v1/videos/{task_id}/content` 取片路由，解决网关代理回环 410 问题
-- <img src="https://avatars.githubusercontent.com/u/28707029?s=48&v=4" width="20" height="20" align="absmiddle" alt="@camelys624" /> **[@camelys624](https://github.com/camelys624)** (PR [#74](https://github.com/czg86389-hub/muse2api/pull/74)) —— 重构管理后台信息架构与 UI/UX（侧边栏导航、系统设置页、任务与媒体库筛选分页、账号 Toggle 与折叠操作菜单），并引入零依赖 `web/` 模块化构建脚本
-- <img src="https://avatars.githubusercontent.com/u/78256338?s=48&v=4" width="20" height="20" align="absmiddle" alt="@miaocell" /> **[@miaocell](https://github.com/miaocell)** (PR [#59](https://github.com/czg86389-hub/muse2api/pull/59)) —— 新增 Windows 10/11 裸机部署文档与 `deploy/windows` 一键启停控制脚本（严格校验进程归属与独立 Profile）
-- <img src="https://avatars.githubusercontent.com/u/194059172?s=48&v=4" width="20" height="20" align="absmiddle" alt="@qingxingLi" /> **[@qingxingLi](https://github.com/qingxingLi)** (PR [#77](https://github.com/czg86389-hub/muse2api/pull/77)) —— 为 `/v1/chat/completions` 与 `/v1/responses` 增加 `image_url` / `input_image` 多模态图片上传与离线回归测试
-- <img src="https://avatars.githubusercontent.com/u/206566255?s=48&v=4" width="20" height="20" align="absmiddle" alt="@PIRLO0204" /> **[@PIRLO0204](https://github.com/PIRLO0204)** (PR [#79](https://github.com/czg86389-hub/muse2api/pull/79)) —— 修复中文首帧生成回复在视频附件延迟挂载前被误判为纯文字拒答的问题
-- <img src="https://avatars.githubusercontent.com/u/62228193?s=48&v=4" width="20" height="20" align="absmiddle" alt="@falser101" /> **[@falser101](https://github.com/falser101)** (PR [#86](https://github.com/czg86389-hub/muse2api/pull/86))、**[@EvanYan1024](https://github.com/EvanYan1024)** (PR [#80](https://github.com/czg86389-hub/muse2api/pull/80), [#92](https://github.com/czg86389-hub/muse2api/pull/92))、**[@hhui0001](https://github.com/hhui0001)** (PR [#83](https://github.com/czg86389-hub/muse2api/pull/83)) —— 适配 muse.ai 视频懒加载封面查看器取流与内置通道自动确认；贡献两段式状态气泡识别、7 天视频额度冷却与全池冷却 503 快败、参考图 8 MiB 内联预算预压缩、丢附件 30s 兜底及异代理送达换号
-- <img src="https://avatars.githubusercontent.com/u/18278604?s=48&v=4" width="20" height="20" align="absmiddle" alt="@joslynSmall" /> **[@joslynSmall](https://github.com/joslynSmall)** (Issue [#84](https://github.com/czg86389-hub/muse2api/issues/84)) —— 定位并提供 `ensure_page` 弱网单次导航卡住时的两阶段自动重导航方案
-- <img src="https://avatars.githubusercontent.com/u/3941038?s=48&v=4" width="20" height="20" align="absmiddle" alt="@breakplus" /> **[@breakplus](https://github.com/breakplus)** (Issue [#85](https://github.com/czg86389-hub/muse2api/issues/85)) —— 定位并提供助手后台检索/多阶段输出在 5 秒停顿后提前截断 `chat_stream` 的修复方案
-- <img src="https://avatars.githubusercontent.com/u/65352820?s=48&v=4" width="20" height="20" align="absmiddle" alt="@p369349074" /> **[@p369349074](https://github.com/p369349074)** (PR [#87](https://github.com/czg86389-hub/muse2api/pull/87), [#88](https://github.com/czg86389-hub/muse2api/pull/88)) —— 修复镜像托管部署同版本提交差异误报升级、公开更新检查误置登录态及粘贴 API Key 验真交互问题
-- <img src="https://avatars.githubusercontent.com/u/191546630?s=48&v=4" width="20" height="20" align="absmiddle" alt="@laolaoshiren" /> **[@laolaoshiren](https://github.com/laolaoshiren)** (PR [#89](https://github.com/czg86389-hub/muse2api/pull/89)) —— 贡献滚动 24h 视频额度耗尽检测、账号级动态冷却、24h 视频均衡选号与任务内无缝换号机制
-- <img src="https://avatars.githubusercontent.com/u/46592377?s=48&v=4" width="20" height="20" align="absmiddle" alt="@puyujian" /> **[@puyujian](https://github.com/puyujian)** (PR [#95](https://github.com/czg86389-hub/muse2api/pull/95)) —— 贡献两段式生成中状态语区分、Muse Video 2 服务端错误识别与单账号风控/定时任务异常自动换号
-- <img src="https://avatars.githubusercontent.com/u/7278262?s=48&v=4" width="20" height="20" align="absmiddle" alt="@blueslmj" /> **[@blueslmj](https://github.com/blueslmj)** (PR [#97](https://github.com/czg86389-hub/muse2api/pull/97)) —— 贡献每周视频生成上限话术识别、拒答分支前置额度拦截与自动换号机制
-- <img src="https://avatars.githubusercontent.com/u/142058098?s=48&v=4" width="20" height="20" align="absmiddle" alt="@aier2023" /> **[@aier2023](https://github.com/aier2023)** (Issue [#98](https://github.com/czg86389-hub/muse2api/issues/98)) —— 排查并提供视频生成过渡确认气泡被提前误判为拒答的实测定位与修复验证
-- <img src="https://avatars.githubusercontent.com/u/133436357?s=48&v=4" width="20" height="20" align="absmiddle" alt="@shixiawuheng" /> **[@shixiawuheng](https://github.com/shixiawuheng)** (Issue [#99](https://github.com/czg86389-hub/muse2api/issues/99)) —— 提出并梳理更新链路独立 GitHub 加速前缀、代理隔离与私有 Token 防外泄方案
-
-欢迎大家提交 PR 与 Issue，共同把项目打磨得更强更好用！
+[Breeze-mi](https://github.com/Breeze-mi)
 
 ---
 
 ## 📄 开源许可证
 
-本项目基于 [MIT License](LICENSE) 开源发布。
+本项目基于 [MIT License](LICENSE) 开源发布，第三方许可证归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 
 ## 媒体选择回归测试
@@ -763,3 +754,19 @@ python tests/test_session_health.py
 缺失或损坏的时长信息会被拒绝。PDF 页数、文档解析和账号权限仍由 Muse 上游校验，
 本项目的附件确认只表示文件进入输入区，不保证上游能够读取每一种文件。
 Chromium 与服务必须能访问同一份素材文件；临时素材位于浏览器 profile 目录并在任务结束后清理。
+
+
+## 完整离线回归
+
+```bash
+python tools/build_admin.py --check
+python tools/run_tests.py
+```
+
+每个测试脚本在独立进程和临时数据目录中运行，覆盖接口、账号调度、参考素材、Markdown、媒体处理和浏览器交互，不提交真实生成。需要安装 Node.js、Chromium 和 FFmpeg；浏览器可通过 `MUSE2API_TEST_CHROMIUM` 指定。Windows 测试进程自动使用 UTF-8。单项复查示例：`python tools/run_tests.py test_review_regressions.py test_workbench_browser.py`。当前完整回归 **64/64 通过**，最终审查见 [FINAL_REVIEW.md](FINAL_REVIEW.md)，此前记录见 [CODE_REVIEW.md](CODE_REVIEW.md)。
+
+## 图片缩放与完整提示词（2026-12-28）
+
+点击工作台生成的图片、视频结果旁的提示词按钮，或媒体库封面，即可打开预览和生成详情。图片支持滚轮围绕鼠标位置缩放、放大后拖动、双击或“适应窗口”重置，也可用 + / − / 0 键操作；视频保持原生播放控件。提示词区域支持完整换行显示、滚动阅读和一键复制，并能展开查看实际发送给 Muse 的文字。任务记录中的提示词也可点击查看。
+
+新生成的图片与视频将提示词保存到私有运行文件 `data/media-prompts.json`，清空任务后仍可在媒体库查看。旧媒体优先关联已有任务；未保存过的提示词无法从图片或视频准确恢复。源码分享包不包含此运行文件。详细交互、验证和参考资料见 [MEDIA_PREVIEW.md](MEDIA_PREVIEW.md)。

@@ -81,6 +81,83 @@ function expiryBadge(a){
 
 /* ================= 账号池 ================= */
 let accounts = [];
+let poolView = 'cards';
+try { if (localStorage.getItem('muse2api_pool_view') === 'table') poolView = 'table'; } catch (e) {}
+
+function setPoolView(view){
+  poolView = view === 'table' ? 'table' : 'cards';
+  try { localStorage.setItem('muse2api_pool_view', poolView); } catch (e) {}
+  $('poolCards').hidden = poolView !== 'cards';
+  $('poolTable').hidden = poolView !== 'table';
+  $('poolCardView').setAttribute('aria-pressed', String(poolView === 'cards'));
+  $('poolTableView').setAttribute('aria-pressed', String(poolView === 'table'));
+}
+setPoolView(poolView);
+
+function poolState(a){
+  if (a.enabled === false) return 'disabled';
+  if (a.ok === false || a.essential_ok === false || (a.expires_at && a.expires_at <= Date.now()/1000)) return 'error';
+  if ((a.video_cooldown_until || 0) > Date.now()/1000 || a.video_cooldown_left > 0) return 'cooling';
+  return a.ok === true ? 'ready' : 'unknown';
+}
+const poolStateLabels = {ready:'可用', cooling:'视频冷却', error:'异常', unknown:'未检测', disabled:'已禁用'};
+const poolStateClasses = {ready:'ok', cooling:'warn', error:'bad', unknown:'info', disabled:'mute'};
+function filteredPoolAccounts(){
+  const query = $('poolSearch').value.trim().toLowerCase();
+  const filter = $('poolFilter').value;
+  const order = {error:0, cooling:1, unknown:2, ready:3, disabled:4};
+  const result = accounts.filter(a => (filter === 'all' || poolState(a) === filter)
+    && (!query || `${a.label || ''} ${a.id} ${a.proxy?.server || ''} ${a.note || ''}`.toLowerCase().includes(query)));
+  const sort = $('poolSort').value;
+  result.sort((a, b) => {
+    if (sort === 'used') return (b.last_used || 0) - (a.last_used || 0);
+    if (sort === 'quota') return (a.quota?.weekly_used_pct ?? 101) - (b.quota?.weekly_used_pct ?? 101);
+    if (sort === 'attention' && poolState(a) !== poolState(b)) return order[poolState(a)] - order[poolState(b)];
+    return (a.label || a.id).localeCompare(b.label || b.id);
+  });
+  return result;
+}
+function filterPool(state){ $('poolFilter').value = state; renderPool(); }
+function renderPoolSummary(){
+  const count = {};
+  for (const a of accounts) count[poolState(a)] = (count[poolState(a)] || 0) + 1;
+  $('poolSummary').innerHTML = `<button class="badge info" type="button" onclick="filterPool('all')">全部 ${accounts.length}</button>`
+    + Object.keys(poolStateLabels).filter(k => count[k]).map(k => `<button class="badge ${poolStateClasses[k]}" type="button" onclick="filterPool('${k}')">${poolStateLabels[k]} ${count[k]}</button>`).join('');
+}
+function accountQuota(a){
+  const q = a.quota || {};
+  const value = q.found && q.weekly_used_pct != null ? Number(q.weekly_used_pct) : null;
+  const pct = value != null && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
+  const color = pct >= 90 ? 'var(--bad)' : pct >= 75 ? 'var(--warn)' : 'var(--ok)';
+  return `<div class="account-quota"><div class="quota-rail"><span style="width:${pct || 0}%;background:${color}"></span></div>
+    <div class="quota-meta"><span>${esc(q.plan || '额度未查询')}${pct == null ? '' : ` · 已用 ${pct}%`}</span><span>${q.checked_at ? esc(ago(q.checked_at)) : '点击额度查询'}</span></div>
+    ${q.weekly_reset ? `<div class="quota-meta">重置：${esc(q.weekly_reset)}</div>` : ''}</div>`;
+}
+function accountCard(a){
+  const state = poolState(a);
+  // IDs are generated server-side; labels stay out of executable attributes.
+  return `<article class="account-card" data-state="${state}" data-id="${esc(a.id)}">
+    <div class="account-top"><div class="account-name"><b title="${esc(a.label || a.id)}">${esc(a.label || a.id)}</b><small class="mono">${esc(a.id)}</small></div>
+      <span class="badge ${poolStateClasses[state]}">${poolStateLabels[state]}</span>
+      <label class="switch" title="${a.enabled ? '点击禁用' : '点击启用'}"><input type="checkbox" ${a.enabled ? 'checked' : ''} aria-label="${esc(a.label || a.id)}" onchange="toggleAcc('${a.id}', this.checked)"><span class="slider"></span></label></div>
+    <dl class="account-metrics" title="统计基于保留的媒体任务记录"><div><dt>成功任务</dt><dd>${Number(a.media_success_count || 0)}</dd></div><div><dt>失败任务</dt><dd>${Number(a.media_fail_count || 0)}</dd></div><div><dt>最后使用</dt><dd>${esc(ago(a.last_used))}</dd></div></dl>
+    ${accountQuota(a)}
+    <div class="account-detail">${expiryBadge(a)}${a.video_24h_count == null ? '' : `<span>24h 视频 ${Number(a.video_24h_count)} 条</span>`}</div>
+    ${state === 'cooling' ? `<div class="account-detail"><span class="badge warn">${esc(fmtCooldownLeft(a.video_cooldown_left || Math.max(0, a.video_cooldown_until-Date.now()/1000)))}</span><span>视频冷却至 ${esc(fmtTime(a.video_cooldown_until))}，图片与对话可继续使用</span></div>` : ''}
+    <div class="account-detail"><span>${esc(a.proxy?.server || '默认网络')}</span>${proxyStatus(a)}</div>
+    <p class="account-note" title="${esc(a.note || '')}">${esc(a.note || '尚无检测记录')}</p>
+    <div class="account-actions"><button type="button" class="ghost" onclick="testAcc('${a.id}')">测试</button><button type="button" class="ghost" onclick="keepaliveOne('${a.id}')">保活</button><button type="button" class="ghost" onclick="queryQuota('${a.id}',this)">额度</button><button type="button" class="ghost account-tasks" onclick="openAccountTasks('${a.id}')">任务</button>
+      <div class="more-wrap"><button type="button" class="ghost more-trigger" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event,this)">···</button><div class="more-menu" role="menu">
+        <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button><button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}')">改名</button><button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>
+        ${state === 'cooling' ? `<button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除视频冷却</button>` : ''}
+        <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}')">删除</button></div></div></div></article>`;
+}
+function openAccountTasks(id){
+  $('taskSearch').value = id;
+  for (const field of ['taskStatusFilter', 'taskKindFilter', 'taskDateFrom', 'taskDateTo']) $(field).value = '';
+  taskPage = 1;
+  goTab('tasks');
+}
 
 function proxyStatus(account){
   if (!account.proxy) return '';
@@ -125,11 +202,24 @@ async function loadPool(){
       bar.style.display = 'none';
     }
 
-    if (!accounts.length){
-      $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">还没有账号。去「获取 Cookie」页签按三步导入一个</td></tr>';
+    renderPool();
+  }catch(e){
+    $('poolCards').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+    $('poolBody').innerHTML = authOK === false
+      ? '<tr><td colspan="10" class="empty">🔑 请先在右上角填入 API Key 并点「保存」</td></tr>'
+      : `<tr><td colspan="10" class="empty">加载失败：${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderPool(){
+  const visible = filteredPoolAccounts();
+  renderPoolSummary();
+  $('poolCards').innerHTML = visible.map(accountCard).join('') || '<div class="empty">没有匹配的账号；可调整筛选或添加账号</div>';
+    if (!visible.length){
+      $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">没有匹配的账号；可调整筛选或添加账号</td></tr>';
       return;
     }
-    $('poolBody').innerHTML = accounts.map(a => {
+    $('poolBody').innerHTML = visible.map(a => {
       const ok = a.ok;
       const badge = !a.enabled ? '<span class="badge mute">已禁用</span>'
                   : ok === true  ? '<span class="badge ok">● 可用</span>'
@@ -157,21 +247,16 @@ async function loadPool(){
             <button class="ghost mini more-trigger" type="button" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event, this)">···</button>
             <div class="more-menu" role="menu">
               <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button>
-              <button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}','${esc(a.label)}')">改名</button>
+              <button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}')">改名</button>
               <button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>${a.video_cooldown_left > 0 ? `
               <button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除视频冷却</button>` : ''}
               <div class="menu-sep"></div>
-              <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}','${esc(a.label)}')">删除</button>
+              <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}')">删除</button>
             </div>
           </div>
         </div></td>
       </tr>`;
     }).join('');
-  }catch(e){
-    $('poolBody').innerHTML = authOK === false
-      ? '<tr><td colspan="10" class="empty">🔑 请先在右上角填入 API Key 并点「保存」</td></tr>'
-      : `<tr><td colspan="10" class="empty">加载失败：${esc(e.message)}</td></tr>`;
-  }
 }
 
 async function clearCooldown(aid){
@@ -209,15 +294,42 @@ document.addEventListener('click', closeRowMenus);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRowMenus(); });
 window.addEventListener('scroll', closeRowMenus, true);
 
+function accountImportBody(raw, label){
+  if (/^[\[{]/.test(raw)) {
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (e) { throw new Error('Cookie JSON 格式无效'); }
+    if (Array.isArray(parsed)) {
+      if (!parsed.every(item => item && typeof item.name === 'string' && typeof item.value === 'string')) throw new Error('Cookie JSON 数组需要 name/value 字段');
+      const cookies = {}, expires = {};
+      for (const item of parsed) {
+        cookies[item.name] = item.value;
+        const expiry = Number(item.expirationDate ?? item.expires);
+        if (Number.isFinite(expiry) && expiry > 0) expires[item.name] = Math.floor(expiry);
+      }
+      return {label, cookies, expires};
+    }
+    if (!parsed || typeof parsed !== 'object') throw new Error('Cookie JSON 需要对象或数组');
+    if (parsed.cookies && typeof parsed.cookies === 'object' && !Array.isArray(parsed.cookies)) return {label:label || parsed.label || '', cookies:parsed.cookies, expires:parsed.cookies_exp || parsed.expires || {}};
+    return {label, cookie_header:raw};
+  }
+  return raw.split(/\r?\n/).filter(line => line.trim()).length > 1 ? {batch:raw} : {label, cookie_header:raw};
+}
+async function readCookieImport(input){
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) return toast('Cookie 文件不能超过 2 MiB', 'warn');
+  try { $('newCookie').value = await file.text(); }
+  catch (e) { toast('读取 Cookie 文件失败', 'bad'); }
+}
 async function addAccount(fromManual){
   const labelEl = $(fromManual ? 'mLabel' : 'newLabel');
   const ckEl    = $(fromManual ? 'mCookie' : 'newCookie');
   const label = labelEl.value.trim();
   const raw = ckEl.value.trim();
   if (!raw) return toast('请先粘贴 Cookie', 'warn');
-  const lines = raw.split('\n').map(s => s.trim()).filter(Boolean);
-  const body = (lines.length > 1) ? {batch: raw} : {label: label, cookie_header: raw};
   try{
+    const body = accountImportBody(raw, label);
     const r = await api('/admin/accounts', {method:'POST', body: JSON.stringify(body)});
     if (r.warning) toast(r.warning, 'warn');
     else toast(`成功导入 ${r.count} 个账号`, 'ok');
@@ -382,6 +494,7 @@ async function toggleAcc(id, enabled){
 }
 
 async function renameAcc(id, old){
+  old = old ?? accounts.find(a => a.id === id)?.label ?? id;
   const label = prompt('新的账号标签：', old);
   if (label === null || !label.trim()) return;
   try{
@@ -400,6 +513,7 @@ async function updateCookies(id){
 }
 
 async function delAcc(id, label){
+  label = label ?? accounts.find(a => a.id === id)?.label ?? id;
   if (!confirm(`确定删除账号「${label}」？此操作不可撤销。`)) return;
   try{
     await api(`/admin/accounts/${id}`, {method:'DELETE'});

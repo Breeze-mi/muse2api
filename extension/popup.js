@@ -109,10 +109,10 @@ function applyLang() {
   });
 }
 
-function log(html, cls) {
+function log(text, cls) {
   const el = $('log');
-  el.className = 'show';
-  el.innerHTML = cls ? `<span class="${cls}">${html}</span>` : html;
+  el.className = cls ? 'show ' + cls : 'show';
+  el.textContent = text;
 }
 
 /* 规范化服务地址：去掉结尾斜杠和 /v1 后缀 */

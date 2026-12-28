@@ -3,6 +3,7 @@ chat and loads the full-size picture only when its image viewer opens. Image tas
 fall back to the thumbnail when no viewer opens, and leave large in-chat images and videos alone."""
 import importlib.util, json, os, shutil, socket, struct, sys, tempfile, time, zlib
 from pathlib import Path
+from browser_fixture import find_chromium
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,8 +51,7 @@ with tempfile.TemporaryDirectory(prefix='muse-viewer-test-', dir=Path.home(), ig
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
-    chromium = os.environ.get('MUSE2API_CHROMIUM') or next(
-        (shutil.which(n) for n in ('chromium', 'chromium-browser', 'google-chrome') if shutil.which(n)), None)
+    chromium = find_chromium()
     if not chromium:
         raise SystemExit('Chromium required; set MUSE2API_CHROMIUM to its executable.')
     cfg = SimpleNamespace(chromium=chromium, cdp_port=port, home_dir=str(Path.home()), extra_path='',

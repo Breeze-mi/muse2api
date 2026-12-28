@@ -48,6 +48,8 @@
       </div>
     </div>
 
+    <details class="pool-import">
+      <summary>添加账号 / 批量导入</summary>
     <div class="card">
       <h3>
         <svg class="h-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
@@ -62,6 +64,9 @@
         <div class="add-acc-cookie">
           <label>Cookie 字符串</label>
           <textarea id="newCookie" rows="3" placeholder="hatch_sess=...; hatch_vml=...&#10;或批量：&#10;acc-01 | hatch_sess=...; hatch_vml=...&#10;acc-02 | hatch_sess=...; hatch_vml=..."></textarea>
+          <label for="cookieImportFile">读取 Cookie 文件（TXT / JSON）</label>
+          <input type="file" id="cookieImportFile" accept=".txt,.json,text/plain,application/json" onchange="readCookieImport(this)">
+          <div class="hint">支持 Cookie 字符串、多行批量文本、Cookie 字典和浏览器导出的 name/value JSON。</div>
         </div>
         <div class="add-acc-side">
           <div>
@@ -76,6 +81,7 @@
       </div>
     </div>
 
+    </details>
     <div class="card">
       <div class="card-bar">
         <div class="card-bar-left">
@@ -90,7 +96,18 @@
         </div>
       </div>
       <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」会真实打开 muse.ai 验证会话。</div>
-      <div class="tblwrap"><table>
+      <div class="pool-toolbar">
+        <input id="poolSearch" type="text" placeholder="搜索标签、账号 ID、代理或备注" aria-label="搜索账号" oninput="renderPool()">
+        <select id="poolFilter" aria-label="账号状态" onchange="renderPool()"><option value="all">全部状态</option><option value="ready">可用</option><option value="cooling">视频冷却</option><option value="error">异常</option><option value="unknown">未检测</option><option value="disabled">已禁用</option></select>
+        <select id="poolSort" aria-label="账号排序" onchange="renderPool()"><option value="attention">优先关注异常</option><option value="name">按标签排序</option><option value="used">最近使用</option><option value="quota">额度用量从低到高</option></select>
+        <div class="view-switch" role="group" aria-label="账号视图">
+          <button id="poolCardView" type="button" aria-pressed="true" onclick="setPoolView('cards')">卡片</button>
+          <button id="poolTableView" type="button" aria-pressed="false" onclick="setPoolView('table')">表格</button>
+        </div>
+      </div>
+      <div id="poolSummary" class="pool-summary"></div>
+      <div id="poolCards" class="account-grid" aria-live="polite"></div>
+      <div id="poolTable" class="tblwrap" hidden><table>
         <thead><tr>
           <th>标签</th><th>账号 ID</th><th>状态</th><th>有效期</th><th>额度</th><th data-i18n="col-enabled">启用</th><th>Cookie</th>
           <th>最后使用</th><th>备注</th><th>操作</th>

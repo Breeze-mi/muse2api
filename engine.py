@@ -35,6 +35,7 @@ import unicodedata
 
 from cdp import CDP, http_json
 from proxy import HTTPProxyRelay, request_proxy_context
+from html_markdown import html_to_markdown
 
 log = logging.getLogger("muse2api")
 
@@ -465,6 +466,30 @@ class MuseEngine:
     def current_context_id(self, val: str | None):
         self._ensure_local().current_context_id = val
 
+    @property
+    def _chat_reply_start(self):
+        return getattr(self._ensure_local(), "chat_reply_start", None)
+
+    @_chat_reply_start.setter
+    def _chat_reply_start(self, value):
+        self._ensure_local().chat_reply_start = value
+
+    @property
+    def _chat_partial_text(self):
+        return getattr(self._ensure_local(), "chat_partial_text", None)
+
+    @_chat_partial_text.setter
+    def _chat_partial_text(self, value):
+        self._ensure_local().chat_partial_text = value
+
+    @property
+    def _chat_total_bubbles(self):
+        return getattr(self._ensure_local(), "chat_total_bubbles", None)
+
+    @_chat_total_bubbles.setter
+    def _chat_total_bubbles(self, value):
+        self._ensure_local().chat_total_bubbles = value
+
     # ---------------- 浏览器生命周期 ----------------
     def _debug_url(self):
         return f"http://127.0.0.1:{self.cfg.cdp_port}/json/version"
@@ -562,6 +587,18 @@ class MuseEngine:
                         except Exception:
                             pass
                     self._active_contexts.clear()
+                if self.proc is not None:
+                    try:
+                        # Let owned Chromium shut down its children before
+                        # terminating the parent (Windows keeps inherited log
+                        # handles open while those children are still alive).
+                        self.browser.send("Browser.close", timeout=3)
+                    except Exception:
+                        pass
+                    try:
+                        self.proc.wait(timeout=5)
+                    except Exception:
+                        pass
                 try:
                     self.browser.close()
                 except Exception:
@@ -2166,6 +2203,9 @@ class MuseEngine:
     # the video card in a later bubble. The first bubble is not a refusal.
     _MEDIA_PROGRESS_RE = re.compile(
         r"(?:已|已经|正在|开始|启动|提交|排队|按|按照|根据)[^。！？!?\n]{0,48}(?:生成|制作|渲染|创作)|"
+        # Short acknowledgements can finish before the video card arrives minutes later.
+        r"(?:这就|现在就|马上|立即|即刻)\s*(?:直接\s*)?(?:生成|制作|渲染|创作|直出)|"
+        r"(?:开始|正在|启动)\s*(?:直接\s*)?直出|"
         r"^(?:收到[，,。]\s*)?(?:视频|影片|短片|图片|图像)?(?:生成|渲染)中(?:[，,。.!！…\s]|$)|"
         r"(?:生成|渲染|制作)[^。！？!?\n]{0,12}(?:启动|开始|已提交|排队|进行中|执行中)|"
         r"(?:生成|渲染|制作)(?:完成|好|结束)?(?:后|之后)[^。！？!?\n]{0,30}"
@@ -2371,7 +2411,7 @@ class MuseEngine:
         "return String(n);})()"
     )
     _POLL_CHAT_JS = (
-        "(function(){"
+        "(function(base){"
         "var els=[...document.querySelectorAll('*')].filter(function(e){"
         "var s=getComputedStyle(e);"
         "return (s.overflowY==='auto'||s.overflowY==='scroll')&&e.scrollHeight>e.clientHeight+100;});"
@@ -2381,11 +2421,13 @@ class MuseEngine:
         "var bs=[].slice.call(scope.querySelectorAll('div[class*=\"hatch-chat-groupable-bubble\"]'))"
         ".filter(function(b){return /hatch-agent-bubble-bg/.test(b.className||'');});"
         "var nonEmpty=bs.filter(function(b){return ((b.innerText||'').trim().length)>0;});"
-        "var txt=nonEmpty.length?(nonEmpty[nonEmpty.length-1].innerText||'').trim():'';"
+        "var selected=base<0?nonEmpty.slice(-1):bs.slice(base);"
+        "var txt=selected.map(function(b){return (b.innerText||'').trim();}).filter(Boolean).join('\\n\\n');"
+        "var html=selected.map(function(b){return '<div>'+(b.innerHTML||'')+'</div>';}).join('');"
         "var stop=!!(document.querySelector('[data-testid=\"hatch-composer-stop-button\"]')"
         "||document.querySelector('button[aria-label*=\"Stop\" i]')"
         "||document.querySelector('button[aria-label*=\"停止\"]'));"
-        "return JSON.stringify({cnt:nonEmpty.length,total:bs.length,txt:txt,stop:stop});})()"
+        "return JSON.stringify({cnt:nonEmpty.length,total:bs.length,txt:txt,html:html,stop:stop});})(%d)"
     )
 
     def _agent_text(self) -> str:
@@ -2408,11 +2450,25 @@ class MuseEngine:
             return 0
 
     def _poll_chat(self) -> tuple[int, str, bool]:
+        self._chat_partial_text = None
         try:
-            raw = self.page.js(self._POLL_CHAT_JS)
+            base = getattr(self, "_chat_reply_start", None)
+            raw = self.page.js(self._POLL_CHAT_JS % (-1 if base is None else base))
             if raw:
                 d = json.loads(raw)
-                return int(d.get("cnt") or 0), (d.get("txt") or "").strip(), bool(d.get("stop"))
+                self._chat_total_bubbles = int(d.get("total") or d.get("cnt") or 0)
+                html = d.get("html")
+                if html:
+                    local = self._ensure_local()
+                    if html != getattr(local, "chat_html", None):
+                        local.chat_markdown = html_to_markdown(html)
+                        local.chat_markdown_partial = html_to_markdown(html, partial=True)
+                        local.chat_html = html
+                    text = local.chat_markdown
+                    self._chat_partial_text = local.chat_markdown_partial
+                else:
+                    text = (d.get("txt") or "").strip()
+                return int(d.get("cnt") or 0), text, bool(d.get("stop"))
         except Exception:
             pass
         return 0, "", False
@@ -2433,11 +2489,14 @@ class MuseEngine:
         try:
             yield from self._chat_stream_turn(prompt, timeout, stop_event)
         finally:
+            self._chat_reply_start = None
             if upload:
                 shutil.rmtree(upload["dir"], ignore_errors=True)
 
     def _chat_stream_turn(self, prompt: str, timeout: int, stop_event):
+        self._chat_reply_start = None
         base_agent, base_text, _ = self._poll_chat()
+        self._chat_reply_start = self._chat_total_bubbles if self._chat_total_bubbles is not None else base_agent
         self._send(prompt)
 
         t_sent = time.time()
@@ -2446,7 +2505,7 @@ class MuseEngine:
         sent, last, stable = "", None, 0
         got_first = False
 
-        # 1. 等待助手生成并开始吐字（高频 60ms 采样，捕获到首批增量文字瞬间 yield 出去）
+        # Observe the first response; emit only complete formatting blocks.
         while time.time() < first_token_deadline:
             if stop_event is not None and stop_event.is_set():
                 return
@@ -2462,13 +2521,15 @@ class MuseEngine:
                         raise MuseDeliveryError("云端 VM 连接超时 (Still sending)")
                 continue
 
-            delta = cur[len(sent):] if cur.startswith(sent) else cur
+            partial = getattr(self, "_chat_partial_text", None)
+            prefix = partial if partial is not None else cur
+            delta = prefix[len(sent):] if prefix.startswith(sent) else ""
             if delta:
-                sent = cur
+                sent = prefix
                 yield delta
-                last = cur
-                got_first = True
-                break
+            last = cur
+            got_first = True
+            break
 
         if not got_first:
             raise MuseGenerationError("等待助手首字响应超时")
@@ -2483,19 +2544,25 @@ class MuseEngine:
                 continue
 
             if cur != last:
-                delta = cur[len(sent):] if cur.startswith(sent) else cur
+                partial = getattr(self, "_chat_partial_text", None)
+                prefix = partial if partial is not None else cur
+                delta = prefix[len(sent):] if prefix.startswith(sent) else ""
                 if delta:
-                    sent = cur
+                    sent = prefix
                     yield delta
                 last, stable = cur, 0
             else:
                 stable += 1
                 # Stop 按钮消失说明前端生成结束；放宽至连续 10 次（约 0.6s）消抖，避免多气泡切换瞬间误断流 (#85)
                 if not has_stop and stable >= 10:
+                    if not cur.startswith(sent):
+                        raise MuseGenerationError("网页重写了已发送的回复，无法继续追加；请重新请求完整结果")
+                    if cur[len(sent):]:
+                        yield cur[len(sent):]
                     return
                 # Stop 按钮仍在时助手可能处于后台检索/多阶段思考，允许等待至 stable >= 1500（约 90s，总时长仍受 deadline 约束）(#85)
                 if has_stop and stable >= 1500:
-                    return
+                    raise MuseGenerationError("助手仍在生成但长时间没有更新，已停止等待")
 
         raise MuseGenerationError("等待助手回复超时")
 
@@ -2763,16 +2830,7 @@ class MuseEngine:
     def _clear_attachments(self):
         """清除聊天输入框里遗留的附件缩略图（兼容中/英文 UI）。"""
         try:
-            self.page.js(
-                "(function(){"
-                "var btns=Array.from(document.querySelectorAll('button[aria-label]')).filter(function(b){"
-                "var al=b.getAttribute('aria-label')||'';"
-                "return /remove\\s*attachment|移除附件|删除附件|移除|删除/i.test(al);"
-                "});"
-                "btns.forEach(function(b){b.click();});"
-                "Array.from(document.querySelectorAll('input[type=\"file\"]')).forEach(function(inp){inp.value='';});"
-                "return btns.length;"
-                "})()")
+            self.page.js(self._CLEAR_ATTACHMENTS_JS)
             time.sleep(0.3)
         except Exception:
             pass
@@ -2794,6 +2852,30 @@ class MuseEngine:
             return out;
         }
     """
+
+    _CLEAR_ATTACHMENTS_JS = "(function(){" + _COMPOSER_ROOTS_JS + r"""
+        var rx = /remove\s*attachment|移除附件|删除附件|^移除$|^删除$/i;
+        var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
+        var fallbackInputs = [];
+        for (var r of __composerRoots()) {
+            var buttons = Array.from(r.querySelectorAll('button[aria-label]')).filter(function(b){
+                return rx.test(b.getAttribute('aria-label') || '') && !b.closest(bubble)
+                    && !b.closest('aside,nav,[role="navigation"]');
+            });
+            var inputs = Array.from(r.querySelectorAll('input[type="file"]')).filter(function(inp){
+                return !inp.closest(bubble);
+            });
+            if (buttons.length) {
+                buttons.forEach(function(b){ b.click(); });
+                inputs.forEach(function(inp){ inp.value = ''; });
+                return buttons.length;
+            }
+            if (!fallbackInputs.length && inputs.length) fallbackInputs = inputs;
+            if (r.matches('main,[role="main"]')) break;
+        }
+        fallbackInputs.forEach(function(inp){ inp.value = ''; });
+        return 0;
+    })()"""
 
     _FILE_INPUT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
         var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
@@ -2987,22 +3069,74 @@ class MuseEngine:
         """Backward-compatible single-reference wrapper."""
         self._attach_images([image_data])
     # ---------------- 主流程 ----------------
+    @staticmethod
+    def normalize_thread_id(value: str) -> str:
+        """Accept only a Muse thread ID or its website URL."""
+        value = value.strip()
+        if "://" in value or value.startswith("/"):
+            parsed = urllib.parse.urlsplit(value)
+            if (parsed.scheme or parsed.netloc) and (parsed.scheme != "https" or parsed.netloc != "muse.ai"):
+                raise ValueError("旁聊链接必须来自 https://muse.ai/thread/…")
+            if parsed.query or parsed.fragment or not parsed.path.startswith("/thread/"):
+                raise ValueError("请输入 Muse 旁聊链接或旁聊 ID")
+            value = parsed.path.removeprefix("/thread/").rstrip("/")
+        if value == "new" or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", value):
+            raise ValueError("请输入有效的已有旁聊 ID，不能使用 /thread/new")
+        return value
+
+    def _open_thread(self, thread_id: str, timeout: float):
+        thread_id = self.normalize_thread_id(thread_id)
+        self.page.send("Page.navigate", {"url": f"https://muse.ai/thread/{thread_id}"})
+        deadline = time.monotonic() + max(0, timeout)
+        if not self._wait_ws_ready(self.page, timeout=min(30, max(0, timeout))):
+            raise MuseGenerationError("已有旁聊连接未就绪，未发送提示词")
+        while time.monotonic() < deadline:
+            try:
+                state = self.page.js("""(function(){
+                return JSON.stringify({path:location.pathname,
+                    ready:document.readyState==='complete' && !!document.querySelector('textarea')
+                        && !!document.querySelector('div[class*="hatch-chat-groupable-bubble"]'),
+                    busy:!!document.querySelector('[data-testid="hatch-composer-stop-button"], button[aria-label*="Stop" i], button[aria-label*="停止"]')});
+            })()""")
+                state = json.loads(state or "{}")
+                if not isinstance(state, dict):
+                    state = {}
+            except Exception:  # CDP execution contexts can change during navigation.
+                state = {}
+            if state.get("path", "").rstrip("/") == f"/thread/{thread_id}" and state.get("ready"):
+                if state.get("busy"):
+                    raise MuseGenerationError("该旁聊仍在生成，请等待完成后再继续")
+                return
+            time.sleep(0.2)
+        raise MuseGenerationError("已有旁聊未加载完成，请确认所选账号能打开该链接；未发送提示词")
+
     def generate(self, cookies: dict, prompt: str, expect: str = "image",
                  timeout: int = 240, expires: dict | None = None, account_id: str | None = None,
                  on_progress=None, reference_image: str | None = None,
                  reference_images: list[str] | None = None,
-                 stop_event=None) -> dict:
+                 stop_event=None, thread_id: str | None = None) -> dict:
         deadline = time.monotonic() + timeout
         self.ensure_page(cookies, expires, account_id=account_id)
-        self.reset_thread(for_chat=False)
+        if thread_id:
+            self._open_thread(thread_id, min(60, max(0, deadline - time.monotonic())))
+        else:
+            self.reset_thread(for_chat=False)
         self._scroll_bottom()
         refs = list(reference_images or ([] if not reference_image else [reference_image]))
         upload = self._attach_images(refs) if refs else None
         if not refs:
             self._clear_attachments()
         try:
-            return self._generate_attached(prompt, expect, deadline, on_progress,
-                                           stop_event, (upload or {}).get("hashes") or set())
+            result = self._generate_attached(prompt, expect, deadline, on_progress,
+                                             stop_event, (upload or {}).get("hashes") or set())
+            try:
+                result["thread_id"] = self.normalize_thread_id(self.page.js("location.pathname") or "")
+                result["thread_url"] = f"https://muse.ai/thread/{result['thread_id']}"
+            except Exception:  # Metadata lookup must not discard successful media.
+                if thread_id:
+                    result["thread_id"] = self.normalize_thread_id(thread_id)
+                    result["thread_url"] = f"https://muse.ai/thread/{result['thread_id']}"
+            return result
         finally:
             if upload:
                 shutil.rmtree(upload["dir"], ignore_errors=True)

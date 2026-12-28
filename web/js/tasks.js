@@ -4,6 +4,20 @@ let taskPage = 1;
 let taskPageSize = 20;
 let taskSortDesc = true;
 
+function openTaskPrompt(id){
+  const task = allTasks.find(item => item.id === id);
+  if (!task) return;
+  const result = task.result || {};
+  const media = {...task, name:result.filename || task.id, task_id:task.id,
+    url:result.url || task.url || '', bytes:result.bytes || result.size || 0};
+  openMediaPreview(media.name,media);
+}
+$('taskBody').addEventListener('click', e => {
+  const trigger = e.target.closest('[data-task-prompt]');
+  if (!trigger || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault(); openTaskPrompt(trigger.dataset.taskPrompt);
+});
+
 function _normTaskStatus(st){
   if (st === 'completed' || st === 'succeeded') return 'succeeded';
   if (st === 'processing' || st === 'running') return 'processing';
@@ -106,7 +120,7 @@ function renderTasks(){
     const accountText = accountLabel ? accountLabel + ' (' + item.account + ')' : item.account;
     let out = '—';
     if (item.result && item.result.url){
-      out = `<a class="task-res-link" href="${esc(item.result.url)}" target="_blank">查看结果 ↗</a>${item.result.bytes ? ` <span class="mono">${fmtBytes(item.result.bytes)}</span>` : ''}`;
+      out = `<a class="task-res-link" href="${esc(item.result.url)}" target="_blank" rel="noopener noreferrer" data-task-prompt="${esc(item.id)}">查看结果 ↗</a>${item.result.bytes ? ` <span class="mono">${fmtBytes(item.result.bytes)}</span>` : ''}`;
     } else if (item.error){
       out = `<span style="color:var(--bad)">${esc(item.error).slice(0,120)}</span>`;
     }
@@ -116,7 +130,7 @@ function renderTasks(){
     return `<tr>
       <td class="mono"><b style="color:var(--text)">${esc(item.id)}</b>${item.account ? `<br><small>${esc(accountText)} · #${item.attempt || 1}</small>` : ''}</td>
       <td>${kindBadge}</td>
-      <td><span class="ellip" title="${esc(item.prompt)}">${esc(item.prompt)}</span></td>
+      <td><button type="button" class="task-prompt-btn" data-task-prompt="${esc(item.id)}" title="查看完整提示词">${esc(item.prompt)}</button></td>
       <td><span class="badge ${cls}">${esc(item.status)}</span></td>
       <td class="mono">${taskDuration(item)}</td>
       <td class="mono">${fmtTime(item.created_at)}</td>

@@ -18,7 +18,8 @@ tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
 route_fn = next(n for n in tree.body
                 if isinstance(n, ast.FunctionDef) and n.name == "get_video_content")
 route_fn.decorator_list = []
-module = ast.Module(body=[route_fn], type_ignores=[])
+path_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_media_path")
+module = ast.Module(body=[path_fn, route_fn], type_ignores=[])
 ast.fix_missing_locations(module)
 
 PAYLOAD = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 4096

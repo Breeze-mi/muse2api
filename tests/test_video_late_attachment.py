@@ -165,6 +165,30 @@ def main():
     for notice, delay in zip(notices, [100, 450, 120, 80, 300, 240, 260]):
         v = scenario(source, notice, ready_at=delay, timeout=600, tail="上一轮：已达到上限")
         assert v["outcome"] == "video" and v["elapsed"] >= delay, v
+    # Real short acknowledgements used to fail as text-only after ~10s, before rendering finished.
+    acknowledgements = [
+        "收到，9:16 竖屏 5 秒橙色小猫，这就直接生成。",
+        "全新生成 16:9 横屏 5 秒视频：一只橙色小猫在阳光草地上慢慢走动。开始直出。",
+        "收到，现在就生成。",
+        "好的，马上直接生成视频。",
+        "立即渲染视频。",
+        "正在直出。",
+    ]
+    for notice in acknowledgements:
+        for delay in (150, 450):
+            v = scenario(source, notice, ready_at=delay, timeout=600)
+            assert v["outcome"] == "video" and v["elapsed"] >= delay, (notice, v)
+        v = scenario(source, notice, ready_at=None, timeout=600)
+        assert v["outcome"] == "timeout" and v["elapsed"] >= 600, (notice, v)
+    for text in (
+        "收到，这就直接生成视频，但生成失败。",
+        "收到，这就直接生成视频，但无法提供视频。",
+        "收到，这就直接生成脚本。",
+        "现在就生成视频吗？",
+    ):
+        v = scenario(source, text, ready_at=None, timeout=600)
+        assert v["outcome"] == "MuseModelRefusalError" and v["elapsed"] < 25, (text, v)
+    print("PASS: short acknowledgements wait up to deadline; failures, scripts and questions still fail fast")
     assert scenario(source, notices[0], ready_at=None)["outcome"] == "timeout"
     placeholder = {"tid": "hatch-chat-attachment-presentation-video", "src": ""}
     doc = {"tid": "hatch-chat-attachment-presentation-file", "src": "blob:brief"}
@@ -182,6 +206,8 @@ def main():
         ("本周视频生成次数已达到上限", "MuseQuotaExhaustedError"),
     ]:
         v = scenario(source, notices[0], later_text=(15, text), ready_at=None, card=doc)
+        assert v["outcome"] == outcome and 15 <= v["elapsed"] < 30, (text, v)
+        v = scenario(source, acknowledgements[0], later_text=(15, text), ready_at=None, card=doc)
         assert v["outcome"] == outcome and 15 <= v["elapsed"] < 30, (text, v)
         if outcome == "MuseQuotaExhaustedError":
             assert "周额度" in v["error"], v

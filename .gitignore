@@ -33,6 +33,7 @@ wheels/
 .muse2api-key-*
 data/accounts.json
 data/tasks.json
+data/media-prompts.json
 data/.installed_sha
 data/debug-*.json
 data/media/*

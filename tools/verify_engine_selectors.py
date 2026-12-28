@@ -14,8 +14,9 @@ import json
 import sys
 import time
 from types import SimpleNamespace
+from pathlib import Path
 
-HERE = __file__.rsplit("/", 2)[0]
+HERE = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, HERE)
 
 from cdp import CDP, http_json  # noqa: E402
@@ -41,7 +42,9 @@ class FakeEngine:
         self.cfg = SimpleNamespace(media_dir="/tmp", profile_dir="/tmp")
 
     # 借用真方法
+    _ATT_JS = E.MuseEngine._ATT_JS
     attachments = E.MuseEngine.attachments
+    _CLEAR_ATTACHMENTS_JS = E.MuseEngine._CLEAR_ATTACHMENTS_JS
     _clear_attachments = E.MuseEngine._clear_attachments
 
 
@@ -66,15 +69,13 @@ def main():
 
         # 2) 注入 + 两种确认判据
         print("\n=== 注入 1x1 PNG ===")
-        res = c.js(E.MuseEngine._attach_image.__doc__ and
-                   "0" or "0")  # noop placeholder
         # 直接搬 engine 的注入 JS
         inject = """(function(b64, mime){
             var bin=atob(b64); var arr=new Uint8Array(bin.length);
             for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
             var blob=new Blob([arr],{type:mime});
             var file=new File([blob],'reference_image.png',{type:mime});
-            var input=document.querySelectorAll('input[type="file"]')[0];
+            var input=%s;
             if(!input) return JSON.stringify({ok:false,err:'no-file-input'});
             input.setAttribute('accept','image/*');
             var dt=new DataTransfer(); dt.items.add(file);
@@ -82,7 +83,7 @@ def main():
             input.dispatchEvent(new Event('change',{bubbles:true}));
             input.dispatchEvent(new Event('input',{bubbles:true}));
             return JSON.stringify({ok:true});
-        })(%s, %s)""" % (json.dumps(PNG_B64), json.dumps("image/png"))
+        })(%s, %s)""" % (E.MuseEngine._FILE_INPUT_JS, json.dumps(PNG_B64), json.dumps("image/png"))
         print("inject:", c.js(inject))
 
         for i in range(12):

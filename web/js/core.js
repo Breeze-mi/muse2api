@@ -74,7 +74,8 @@ function toast(msg, kind){
 
 async function api(path, opts){
   opts = opts || {};
-  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers || {});
+  const isMultipart = typeof FormData !== 'undefined' && opts.body instanceof FormData;
+  opts.headers = Object.assign(isMultipart ? {} : {'Content-Type':'application/json'}, opts.headers || {});
   const requestKey = KEY;
   const checksAuth = ['/admin/status', '/admin/accounts', '/admin/apikey'].includes(path);
   if (requestKey) opts.headers['Authorization'] = 'Bearer ' + requestKey;
@@ -227,12 +228,14 @@ async function copyText(v){
     await navigator.clipboard.writeText(v);
     toast('已复制到剪贴板', 'ok');
   }catch(e){
+    const focused = document.activeElement;
     const ta = document.createElement('textarea');   // 非 https 时的兜底
     ta.value = v; ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); toast('已复制到剪贴板', 'ok'); }
+    (document.querySelector('dialog[open]') || document.body).appendChild(ta); ta.select();
+    try { if (!document.execCommand('copy')) throw new Error('Copy rejected'); toast('已复制到剪贴板', 'ok'); }
     catch(_){ toast('复制失败，请手动选中复制', 'warn'); }
     ta.remove();
+    if (focused?.isConnected) focused.focus({preventScroll:true});
   }
 }
 async function copyEl(id){ await copyText($(id).value); }

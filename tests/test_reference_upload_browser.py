@@ -21,9 +21,10 @@ parser.add_argument("--probe-only", action="store_true")
 args = parser.parse_args()
 root = args.root.resolve()
 sys.path.insert(0, str(root))
+from browser_fixture import find_chromium
 from cdp import CDP
 
-with tempfile.TemporaryDirectory(prefix="muse-upload-check-", dir=Path.home()) as home:
+with tempfile.TemporaryDirectory(prefix="muse-upload-check-", dir=Path.home(), ignore_cleanup_errors=True) as home:
     os.environ.update(MUSE2API_HOME=home, MUSE2API_PROFILE_ROOT=home)
     spec = importlib.util.spec_from_file_location("reference_engine_fixture", root / "engine.py")
     module = importlib.util.module_from_spec(spec)
@@ -39,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="muse-upload-check-", dir=Path.home()) a
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     log = open(Path(home) / "chromium.log", "wb")
-    proc = subprocess.Popen([shutil.which("chromium") or shutil.which("google-chrome"),
+    proc = subprocess.Popen([find_chromium(),
                              "--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
                              "--remote-allow-origins=*", "--remote-debugging-port=" + str(port),
                              "--user-data-dir=" + str(Path(home) / "browser"), "about:blank"],
@@ -99,7 +100,10 @@ with tempfile.TemporaryDirectory(prefix="muse-upload-check-", dir=Path.home()) a
                 pass  # Browser may close the CDP socket before acknowledging.
             page.close()
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            if os.name == "nt":
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
         try:
@@ -108,7 +112,8 @@ with tempfile.TemporaryDirectory(prefix="muse-upload-check-", dir=Path.home()) a
             proc.kill()
             proc.wait(timeout=5)
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            if os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         time.sleep(.2)

@@ -17,16 +17,17 @@ parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent
 args = parser.parse_args()
 root = args.root.resolve()
 sys.path.insert(0, str(root))
+from browser_fixture import find_chromium
 spec = importlib.util.spec_from_file_location('composer_send_candidate', root / 'engine.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-with tempfile.TemporaryDirectory(prefix='muse-send-test-', dir=Path.home()) as home:
+with tempfile.TemporaryDirectory(prefix='muse-send-test-', dir=Path.home(), ignore_cleanup_errors=True) as home:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     cfg = SimpleNamespace(
-        chromium=shutil.which('chromium') or shutil.which('google-chrome'),
+        chromium=find_chromium(),
         cdp_port=port, home_dir=str(Path.home()), extra_path='',
         profile_dir=home + '/profile', data_dir=home, download_dir=home + '/downloads')
     Path(cfg.download_dir).mkdir()
@@ -108,6 +109,21 @@ with tempfile.TemporaryDirectory(prefix='muse-send-test-', dir=Path.home()) as h
             assert engine._click_send() == expected
             assert page.js('window.wrongClicks===0 && window.accepted.length===0')
         print('PASS: missing, disabled and aria-disabled send controls never fall back to an outside button')
+        page.js("""document.body.innerHTML =
+          '<aside><button aria-label="删除旁聊" onclick="window.outsideRemoved++">Delete chat</button></aside>' +
+          '<main><div class="chat-user-bubble"><button aria-label="Remove attachment" onclick="window.outsideRemoved++"></button><input id="historyFile" type="file"></div>' +
+          '<section><div><textarea></textarea><input id="composerFile" type="file"></div><button aria-label="Remove attachment" onclick="window.composerRemoved++"></button></section></main>';
+          window.outsideRemoved=0;window.composerRemoved=0;
+          for(const id of ['historyFile','composerFile']){
+            const dt=new DataTransfer();dt.items.add(new File(['fixture'],'reference.png',{type:'image/png'}));
+            document.getElementById(id).files=dt.files;
+          }""")
+        engine._clear_attachments()
+        assert page.js("outsideRemoved===0 && composerRemoved===1 && document.querySelector('#historyFile').files.length===1 && document.querySelector('#composerFile').files.length===0"), page.js("JSON.stringify({outside:outsideRemoved,composer:composerRemoved,history:document.querySelector('#historyFile').files.length,files:document.querySelector('#composerFile').files.length})")
+        print('PASS: attachment cleanup preserves sidebar chats and historical references')
+        page.js("""document.body.innerHTML='<div><aside><button aria-label="删除" onclick="window.outsideRemoved++"></button><button aria-label="Remove attachment" onclick="window.outsideRemoved++"></button></aside><div><textarea></textarea><input type="file"></div></div>';window.outsideRemoved=0;""")
+        engine._clear_attachments()
+        assert page.js('outsideRemoved===0'), 'A composer without a remove button must not clear sidebar controls'
         # A file preview must not shadow the new video placeholder. Exercise the actual DOM query.
         page.js("""document.body.innerHTML =
             '<div class="hatch-agent-bubble-bg hatch-chat-groupable-bubble">正在生成视频</div>' +

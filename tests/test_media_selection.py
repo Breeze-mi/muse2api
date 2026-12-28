@@ -1,6 +1,7 @@
 """Offline media-selection regression using an isolated Chromium. No account/API calls."""
 import sys, importlib.util, json, tempfile, inspect, socket, shutil, os
 from pathlib import Path
+from browser_fixture import find_chromium
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from cdp import CDP
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 with tempfile.TemporaryDirectory(prefix='muse-media-test-', dir=Path.home(), ignore_cleanup_errors=True) as tmp:
  with socket.socket() as sock:
   sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
- chromium=os.environ.get('MUSE2API_CHROMIUM') or next((shutil.which(n) for n in ('chromium','chromium-browser','google-chrome') if shutil.which(n)),None)
+ chromium=find_chromium()
  if not chromium: raise SystemExit('Chromium required; set MUSE2API_CHROMIUM to its executable.')
  cfg=SimpleNamespace(chromium=chromium,cdp_port=port,home_dir=str(Path.home()),extra_path='',profile_dir=tmp+'/profile',data_dir=tmp,download_dir=tmp+'/downloads')
  Path(cfg.download_dir).mkdir()

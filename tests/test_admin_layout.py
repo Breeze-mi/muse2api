@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
+from browser_fixture import find_chromium
 from cdp import CDP
 parser=argparse.ArgumentParser();parser.add_argument('--html',default=str(ROOT/'admin.html'));parser.add_argument('--screenshots',type=Path);parser.add_argument('--probe-only',action='store_true');args=parser.parse_args()
 html=Path(args.html).read_bytes()
@@ -30,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/admin/apikey':data={'api_key':'fixture-only'};kind='application/json'
   elif path in ['/admin/update/check','/admin/repo/status']:
    known=server_state['mode']!='unknown'
-   data={'repo_url':'https://github.com/czg86389-hub/muse2api','repo_ref':'main','local_version':'1.6.10','remote_version':VERSION if known else '', 'local_sha':'aaaaaaa','remote_sha':'bbbbbbb' if known else '', 'up_to_date':False if known else None,'has_update':known,'check_error':'' if known else 'fixture remote unavailable','managed_deployment':False,'highlights':['fixture update'],'highlights_en':['fixture update'],'recent_commits':[]};kind='application/json'
+   data={'repo_url':'https://github.com/Breeze-mi/muse2api','repo_ref':'main','local_version':'1.6.10','remote_version':VERSION if known else '', 'local_sha':'aaaaaaa','remote_sha':'bbbbbbb' if known else '', 'up_to_date':False if known else None,'has_update':known,'check_error':'' if known else 'fixture remote unavailable','managed_deployment':False,'highlights':['fixture update'],'highlights_en':['fixture update'],'recent_commits':[]};kind='application/json'
    if server_state['mode']=='managed-commit':
     data.update(managed_deployment=True,remote_version=data['local_version'])
   elif path=='/admin/media':
@@ -49,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
   self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(data)
 server=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
 with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
-with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
+with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home(),ignore_cleanup_errors=True) as home:
  ffmpeg=shutil.which('ffmpeg')
  assert ffmpeg, 'Install FFmpeg for media UI integration checks'
  clip=Path(home)/'fixture.mp4';thumb=Path(home)/'fixture.jpg'
@@ -57,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
  subprocess.run([ffmpeg,'-nostdin','-v','error','-i',str(clip),'-frames:v','1','-threads','1','-y',str(thumb)],check=True)
  video_bytes=clip.read_bytes();thumbnail_bytes=thumb.read_bytes()
  log=open(Path(home)/'chrome.log','wb')
- proc=subprocess.Popen([shutil.which('chromium') or shutil.which('google-chrome'),'--headless=new','--no-sandbox','--disable-dev-shm-usage','--remote-allow-origins=*',
+ proc=subprocess.Popen([find_chromium(),'--headless=new','--no-sandbox','--disable-dev-shm-usage','--remote-allow-origins=*',
  '--remote-debugging-port='+str(port),'--user-data-dir='+str(Path(home)/'browser'),'about:blank'],stdout=log,stderr=log,start_new_session=True)
  page=None
  try:
@@ -79,6 +80,7 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
     time.sleep(.1)
    raise AssertionError('Condition failed: '+expr)
   wait("document.querySelectorAll('#poolBody tr').length===8")
+  page.js("setPoolView('table')")
   measure="""(()=>{const s=document.querySelector('aside.sidebar'),m=document.querySelector('main'),w=document.querySelector('#poolBody').closest('.tblwrap'),n=document.querySelector('#poolBody td.ellip'),r=document.querySelector('#poolBody tr:first-child');return {viewport:innerWidth,sidebarWidth:s?s.getBoundingClientRect().width:0,mainWidth:m.getBoundingClientRect().width,bodyWidth:document.documentElement.scrollWidth,tableWidth:w.clientWidth,tableScroll:w.scrollWidth,noteDisplay:getComputedStyle(n).display,noteWhiteSpace:getComputedStyle(n).whiteSpace,buttons:r.querySelectorAll('button').length,visibleActs:r.querySelectorAll('.acts > button, .more-trigger').length,menuItems:r.querySelectorAll('.more-menu [role="menuitem"]').length,hasToggle:!!r.querySelector('input[type="checkbox"]')}})()"""
   for lang in (['zh'] if args.probe_only else ['zh','en']):
    if lang=='en':
@@ -168,10 +170,13 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
    try:page.send('Browser.close')
    except Exception:pass
    page.close()
-  try:os.killpg(proc.pid,signal.SIGTERM)
+  try:
+   if os.name=='nt':proc.terminate()
+   else:os.killpg(proc.pid,signal.SIGTERM)
   except ProcessLookupError:pass
   try:proc.wait(timeout=8)
   except subprocess.TimeoutExpired:proc.kill();proc.wait()
-  try:os.killpg(proc.pid,signal.SIGKILL)
+  try:
+   if os.name!='nt':os.killpg(proc.pid,signal.SIGKILL)
   except ProcessLookupError:pass
   time.sleep(.2);log.close();server.shutdown();server.server_close()

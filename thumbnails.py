@@ -35,7 +35,7 @@ def clear_thumbnail(cache_dir: str, name: str):
 
 
 def video_thumbnail(media_dir: str, cache_dir: str, name: str) -> Path:
-    if not name or "/" in name or "\\" in name or ".." in name:
+    if not name or "/" in name or "\\" in name or ":" in name or ".." in name or any(ord(c) < 32 for c in name):
         raise ValueError("Invalid media name")
     source = Path(media_dir).resolve() / name
     if source.is_symlink() or not source.is_file():

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.parse import unquote, urlsplit
 
 from proxy import public_proxy
 
@@ -173,6 +174,8 @@ class Store:
                 a["expires_at"] = account_expiry(
                     ce, a.get("expiry_anchor") or a.get("created_at"))
         self.tasks: dict[str, dict] = _read(cfg.tasks_file, {})
+        self.media_metadata_file = os.path.join(os.path.dirname(cfg.tasks_file), "media-prompts.json")
+        self.media_metadata: dict[str, dict] = _read(self.media_metadata_file, {})
         self.seed_video_history_from_tasks()
 
     # ---------- 账号 ----------
@@ -202,9 +205,19 @@ class Store:
     def list_accounts(self) -> list[dict]:
         with _LOCK:
             now = int(time.time())
+            media_counts = {}
+            for task in self.tasks.values():
+                if task.get("kind") not in ("image", "video") or not task.get("account"):
+                    continue
+                counts = media_counts.setdefault(task["account"], {"completed": 0, "failed": 0})
+                if task.get("status") in counts:
+                    counts[task["status"]] += 1
             out = []
             for a in self.accounts:
                 item = self.public_account(a)
+                counts = media_counts.get(a["id"], {})
+                item["media_success_count"] = counts.get("completed", 0)
+                item["media_fail_count"] = counts.get("failed", 0)
                 ck = a.get("cookies") or {}
                 ce = a.get("cookies_exp") or {}
                 if _is_pos(ce.get("hatch_vml")) or _is_pos(ce.get("hatch_sess")):
@@ -709,6 +722,76 @@ class Store:
                     "healthy": healthy, "error": bad,
                     "expiring": expiring, "expired": expired}
 
+    # ---------- 媒体提示词（独立于任务历史，清空任务后仍可查看） ----------
+    _MEDIA_FIELDS = frozenset({"prompt", "api_prompt", "model", "size", "seconds",
+                              "video_mode", "created_at", "task_id", "thread_id", "thread_url"})
+
+    def _task_media_metadata(self, task: dict):
+        media = task.get("result")
+        if not isinstance(media, dict):
+            return None
+        name = media.get("filename")
+        if not name:
+            url = media.get("url") or task.get("url") or ""
+            if not isinstance(url, str):
+                return None
+            try:
+                name = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+            except ValueError:
+                return None
+        if (not isinstance(name, str) or not name or any(c in name for c in "/\\:")
+                or ".." in name or any(ord(c) < 32 for c in name)):
+            return None
+        metadata = {k: v for k, v in task.items() if k in self._MEDIA_FIELDS}
+        metadata["task_id"] = task["id"]
+        return name, metadata
+
+    def _preserve_task_media(self, tasks):
+        changed = False
+        root = os.path.realpath(getattr(self.cfg, "media_dir", os.path.join(os.path.dirname(self.cfg.tasks_file), "media")))
+        for task in tasks:
+            item = self._task_media_metadata(task)
+            if item is None:
+                continue
+            name, metadata = item
+            path = os.path.realpath(os.path.join(root, name))
+            if not os.path.isfile(path) or os.path.commonpath([root, path]) != root:
+                continue
+            metadata.update(self.media_metadata.get(name, {}))
+            if self.media_metadata.get(name) != metadata:
+                self.media_metadata[name] = metadata
+                changed = True
+        if changed:
+            _write(self.media_metadata_file, self.media_metadata)
+
+    def save_media_metadata(self, name: str, **metadata):
+        if (not isinstance(name, str) or not name or any(c in name for c in "/\\:")
+                or ".." in name or any(ord(c) < 32 for c in name)):
+            raise ValueError("非法媒体文件名")
+        with _LOCK:
+            self.media_metadata[name] = {k: v for k, v in metadata.items()
+                                         if k in self._MEDIA_FIELDS and v is not None}
+            _write(self.media_metadata_file, self.media_metadata)
+
+    def list_media_metadata(self) -> dict[str, dict]:
+        with _LOCK:
+            result = {}
+            # Match older async jobs without changing them or returning credentials.
+            for task in sorted(self.tasks.values(), key=lambda t: t.get("created_at") or 0):
+                item = self._task_media_metadata(task)
+                if item is not None:
+                    name, metadata = item
+                    result[name] = metadata
+            for name, meta in self.media_metadata.items():
+                result[name] = {**result.get(name, {}), **meta}
+            return result
+
+    def delete_media_metadata(self, name: str):
+        with _LOCK:
+            if name in self.media_metadata:
+                del self.media_metadata[name]
+                _write(self.media_metadata_file, self.media_metadata)
+
     # ---------- 任务 ----------
     def create_task(self, kind: str, prompt: str) -> dict:
         with _LOCK:
@@ -755,6 +838,7 @@ class Store:
     def delete_task(self, tid: str) -> bool:
         with _LOCK:
             if tid in self.tasks:
+                self._preserve_task_media([self.tasks[tid]])
                 del self.tasks[tid]
                 _write(self.cfg.tasks_file, self.tasks)
                 return True
@@ -766,6 +850,7 @@ class Store:
                            key=lambda t: t.get("created_at") or 0, reverse=True)
             keep_ids = {t["id"] for t in items[:keep]}
             removed = len(self.tasks) - len(keep_ids)
+            self._preserve_task_media(t for t in items if t["id"] not in keep_ids)
             self.tasks = {k: v for k, v in self.tasks.items() if k in keep_ids}
             _write(self.cfg.tasks_file, self.tasks)
             return max(0, removed)

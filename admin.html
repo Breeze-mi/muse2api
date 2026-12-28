@@ -4,6 +4,35 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>muse2api · 账号池控制台</title>
+<script>
+/* Apply before first paint; a manual choice takes priority over the system. */
+(() => {
+  const storeKey = 'muse2api_theme';
+  const system = window.matchMedia('(prefers-color-scheme: dark)');
+  let preference = 'auto';
+  try { preference = localStorage.getItem(storeKey) || 'auto'; } catch (e) {}
+  function apply(value){
+    preference = ['light', 'dark'].includes(value) ? value : 'auto';
+    document.documentElement.dataset.theme = preference === 'auto' ? (system.matches ? 'dark' : 'light') : preference;
+    const button = document.getElementById('themeToggle');
+    if (button) {
+      const label = document.documentElement.dataset.theme === 'dark' ? '切换到日间模式' : '切换到夜间模式';
+      const translated = typeof window.t === 'function' ? window.t(label) : label;
+      button.setAttribute('aria-label', translated);
+      button.title = translated;
+    }
+  }
+  window.setTheme = value => {
+    apply(value);
+    try { localStorage.setItem(storeKey, preference); } catch (e) {}
+  };
+  window.toggleTheme = () => window.setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  apply(preference);
+  system.addEventListener('change', () => { if (preference === 'auto') apply('auto'); });
+  window.addEventListener('storage', event => { if (event.key === storeKey) apply(event.newValue); });
+  document.addEventListener('DOMContentLoaded', () => apply(preference));
+})();
+</script>
 <style>
   :root{
     color-scheme:dark;
@@ -486,7 +515,7 @@
   .tile button.thumb:hover .play-icon{transform:scale(1.08);background:rgba(37,99,235,.85);border-color:rgba(147,197,253,.7)}
   .tile button.thumb:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
   dialog.media-dialog{
-    width:min(960px,calc(100% - 32px));max-height:calc(100dvh - 32px);padding:16px 18px;
+    width:min(1240px,calc(100% - 32px));max-height:calc(100dvh - 32px);padding:16px 18px;
     border:1px solid var(--line2);border-radius:var(--radius);background:var(--panel);color:var(--text);
     box-shadow:0 24px 64px rgba(0,0,0,.7)
   }
@@ -495,7 +524,28 @@
   .media-dialog h2{margin:0;flex:1;min-width:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
   .media-dialog button.btn{background:rgba(255,255,255,.04);border:1px solid var(--line2);color:var(--text);padding:6px 12px;font-size:12.5px;box-shadow:none}
   .media-dialog button.btn:hover{background:rgba(255,255,255,.1);border-color:#42567d}
-  .media-dialog video{display:block;width:100%;max-height:75dvh;background:#000;border-radius:8px}
+  .media-preview-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,320px);gap:18px}
+  .media-preview-canvas{min-width:0}
+  #mediaPlayer{position:relative;height:clamp(180px,60dvh,640px);overflow:hidden;background:var(--bg2);border-radius:8px;display:flex;align-items:center;justify-content:center;overscroll-behavior:contain}
+  #mediaPlayer.is-image{touch-action:none;cursor:grab}
+  #mediaPlayer.is-dragging{cursor:grabbing}
+  .media-dialog video{display:block;width:100%;max-height:100%;background:#000}
+  .media-dialog .preview-image{position:absolute;top:0;left:0;max-width:none;max-height:none;transform-origin:0 0;user-select:none;will-change:transform}
+  .media-zoom-controls{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .media-zoom-controls small{color:var(--muted);font-size:11px}
+  #mediaZoomLevel{min-width:44px;text-align:center;font-variant-numeric:tabular-nums;font-size:12px}
+  .media-prompt-panel{min-width:0;max-height:calc(60dvh + 46px);overflow:auto;overscroll-behavior:contain}
+  .media-prompt-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;position:sticky;top:0;background:var(--panel);padding:4px 0;z-index:1}
+  .media-prompt-heading h3{font-size:14px;margin:0}
+  .media-prompt-text{font:13px/1.7 var(--font,system-ui);white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0;padding:12px;background:var(--bg2);border:1px solid var(--line);border-radius:8px;user-select:text}
+  .media-prompt-panel summary{cursor:pointer;font-size:12px;color:var(--muted)}
+  .task-prompt-btn{display:block;width:100%;max-width:280px;background:transparent;color:var(--text);text-align:left;box-shadow:none;padding:4px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .task-prompt-btn:hover{color:var(--accent);background:transparent;transform:none}
+  .result-media-preview{display:block;width:100%;padding:0;margin-top:12px;border:0;background:transparent;box-shadow:none;cursor:zoom-in}
+  .result-media-preview:hover{background:transparent;transform:none}
+  @media(max-width:760px){.media-preview-layout{grid-template-columns:minmax(0,1fr)}#mediaPlayer{height:36dvh}.media-prompt-panel{max-height:32dvh;overflow:auto}.media-dialog header{gap:8px}.media-zoom-controls small{flex-basis:100%;text-align:center}}
+  .media-preview-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+  #mediaPreviewInfo{flex:1;min-width:100px;color:var(--muted);font-size:12px}
   .tile .meta{padding:10px 11px;font-size:11.5px;color:var(--muted)}
   .tile .meta .nm{font-family:ui-monospace,monospace;color:var(--text);font-size:11px;word-break:break-all}
   .tile .meta .ac{display:flex;gap:6px;margin-top:9px;align-items:center}
@@ -626,6 +676,141 @@
   @media (prefers-reduced-motion:reduce){
     *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   }
+
+:root{
+  --surface-hover:rgba(255,255,255,.045);--code-bg:#050810;--code-text:#93c5fd;
+  --header-bg:rgba(8,12,21,.9);--sidebar-bg:#0c1220;--sidebar-text:#edf1f9;--sidebar-muted:#9ba8bc;
+}
+:root[data-theme="light"]{
+  color-scheme:light;
+  --bg:#f3f5f7;--bg2:#f6f8fa;--panel:#fff;--panel2:#fff;
+  --line:#dce2e8;--line2:#c6d0dc;--text:#182537;--muted:#596b80;
+  --accent:#2463cf;--accent2:#2563eb;--ok:#137a53;--bad:#c93842;--warn:#986200;--purple:#7651be;
+  --shadow:0 2px 8px rgba(24,37,55,.045);--surface-hover:#eef3f8;
+  --code-bg:#edf2f7;--code-text:#235ca7;--header-bg:rgba(255,255,255,.95);
+  --sidebar-bg:#10191e;--sidebar-text:#f4f7fa;--sidebar-muted:#a5b4c1;
+}
+body{background:var(--bg)}
+.theme-toggle{display:grid;place-items:center;width:34px;height:34px;padding:6px;border:1px solid var(--line2);border-radius:50%;background:var(--panel);color:var(--text);box-shadow:none;flex:0 0 34px}
+.theme-toggle:hover{background:var(--surface-hover);border-color:var(--accent);color:var(--accent)}
+.theme-toggle svg{width:20px;height:20px}
+.theme-toggle .theme-sun{display:none}
+:root[data-theme="dark"] .theme-toggle .theme-sun{display:block}
+:root[data-theme="dark"] .theme-toggle .theme-moon{display:none}
+body>header{background:var(--header-bg);box-shadow:0 1px 6px rgba(0,0,0,.05)}
+aside.sidebar{background:var(--sidebar-bg)}
+nav.tabs button{color:var(--sidebar-muted)}
+nav.tabs button:hover{color:var(--sidebar-text);background:rgba(255,255,255,.06)}
+.nav-group{color:var(--sidebar-muted);opacity:.7}
+.card{background:var(--panel)}
+.more-menu{background:var(--panel)}
+.more-menu button:hover{color:var(--text)}
+.tblwrap{background:var(--panel)}
+th{background:var(--bg2)}
+td{border-bottom-color:var(--line)}
+pre.out,pre.code,.doc pre{background:var(--code-bg);color:var(--text)}
+.hint code,#extensionUpgradeNotice code,.callout-warn code,.banner code{background:var(--code-bg);color:var(--code-text)}
+.notice-card{background:var(--panel)}
+a.pill:hover,.langsel:hover{background:var(--surface-hover);color:var(--text);border-color:var(--line2)}
+:root[data-theme="light"] .ghost{color:var(--text);background:var(--panel)}
+:root[data-theme="light"] button.secondary{color:var(--accent)}
+:root[data-theme="light"] .badge.info{color:#235ca7}
+:root[data-theme="light"] .badge.ok{color:var(--ok)}
+:root[data-theme="light"] .badge.warn{color:var(--warn)}
+:root[data-theme="light"] .badge.bad{color:var(--bad)}
+:root[data-theme="light"] input[readonly]{background:var(--bg2);color:var(--text)}
+:root[data-theme="light"] input::placeholder,:root[data-theme="light"] textarea::placeholder{color:#758499}
+:root[data-theme="light"] .stat.b .v{color:var(--accent)}
+:root[data-theme="light"] .stat.p .v{color:var(--purple)}
+:root[data-theme="light"] .stat.c .v{color:#147798}
+:root[data-theme="light"] .subtabs-bar,:root[data-theme="light"] .step-visual{background:var(--bg2)}
+:root[data-theme="light"] .switch .slider{background:#c6d0dc}
+:root[data-theme="light"] .switch input:checked+.slider{background:var(--accent2)}
+:root[data-theme="light"] .toast{background:var(--panel);color:var(--text)}
+:root[data-theme="light"] .tile-ic-btn.info{color:var(--accent)}
+:root[data-theme="light"] .media-dialog button.btn{background:var(--bg2)}
+:root[data-theme="light"] .spin{border-color:var(--line2);border-top-color:var(--accent)}
+:root[data-theme="light"] pre.code .s{color:#24744b}
+:root[data-theme="light"] pre.code .k{color:#7350a0}
+:root[data-theme="light"] pre.code .c{color:var(--muted)}
+:root[data-theme="light"] .tile-kind.is-img{background:#f1eafa;color:#70469f}
+:root[data-theme="light"] .tile-kind.is-vid{background:#e9f1ff;color:#245da7}
+[hidden]{display:none!important}
+@media(max-width:960px){aside.sidebar{background:var(--sidebar-bg)}}
+
+.pool-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0 12px}
+.composer-tabs{display:flex;gap:4px;max-width:300px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:18px}
+.composer-tabs button{flex:1;box-shadow:none;background:transparent;color:var(--muted);padding:8px 18px}
+.composer-tabs button[aria-selected="true"]{background:var(--accent2);color:#fff}
+.composer-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start}
+.composer-grid>.card{margin-bottom:0;min-width:0}
+.composer-content textarea{font-family:inherit;line-height:1.75}
+.composer-settings{position:sticky;top:calc(var(--header-h,58px) + 18px)}
+.composer-settings>label{margin-top:16px}
+.composer-settings .play-options{grid-template-columns:1fr 1fr;margin:14px 0}
+.composer-generate{width:100%;margin-top:12px}
+.composer-settings .hint{margin:12px 0 0}
+.composer-output{margin-top:18px}
+.composer-output .result{border:0;background:transparent;padding:0}
+.creation-modes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.creation-modes button{background:var(--bg2);color:var(--muted);box-shadow:none;border:1px solid var(--line);padding:8px;font-size:12px}
+.creation-modes button[aria-pressed="true"]{color:var(--accent);border-color:var(--accent);background:var(--surface-hover);font-weight:600}
+#vidSourceField{margin-top:12px}
+@media(max-width:1180px){.composer-grid{grid-template-columns:minmax(0,1fr) 260px}}
+@media(max-width:960px){.composer-grid{grid-template-columns:1fr}.composer-settings{position:static}.creation-modes{grid-template-columns:1fr 1fr}}
+.pool-toolbar input{flex:1;min-width:200px}
+.pool-toolbar select{width:auto;max-width:100%}
+.view-switch{display:inline-flex;gap:3px;padding:3px;background:var(--bg2);border:1px solid var(--line);border-radius:9px}
+.view-switch button{background:transparent;color:var(--muted);box-shadow:none;padding:5px 12px}
+.view-switch button[aria-pressed="true"]{background:var(--panel);color:var(--accent);box-shadow:var(--shadow);font-weight:600}
+.pool-summary{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.pool-summary button{box-shadow:none;cursor:pointer}
+.account-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:16px}
+.account-grid>.empty{grid-column:1/-1;border:1px dashed var(--line);border-radius:var(--radius)}
+.account-card{min-width:0;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--account-rail,var(--line2));border-radius:11px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column}
+.account-card[data-state="ready"]{--account-rail:var(--ok)}
+.account-card[data-state="error"]{--account-rail:var(--bad)}
+.account-card[data-state="cooling"]{--account-rail:var(--warn)}
+.account-top{display:flex;align-items:flex-start;gap:9px;padding:16px 16px 0}
+.account-name{flex:1;min-width:0}.account-name b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+.account-name small{display:block;color:var(--muted);overflow-wrap:anywhere;font-size:11px;margin-top:2px}
+.account-top .switch{flex:0 0 36px;margin-top:1px}
+.account-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:16px;margin:0}
+.account-metrics dt{font-size:11px;color:var(--muted)}
+.account-metrics dd{margin:3px 0 0;font-size:13px;font-variant-numeric:tabular-nums}
+.account-quota{padding:0 16px 12px}.quota-rail{height:6px;border-radius:4px;background:var(--line);overflow:hidden;margin-bottom:6px}
+.quota-rail span{display:block;height:100%;border-radius:4px;background:var(--ok)}
+.quota-meta{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:11px;flex-wrap:wrap}
+.account-detail{padding:0 16px 12px;display:flex;gap:7px;flex-wrap:wrap;align-items:center;color:var(--muted);font-size:11px}
+.account-detail .proxy-summary{max-width:100%;overflow-wrap:anywhere;margin:0}
+.account-note{margin:0 16px 12px;color:var(--muted);font-size:12px;overflow-wrap:anywhere;line-height:1.65}
+.account-actions{border-top:1px solid var(--line);padding:10px 12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:auto}
+.account-actions .account-tasks{margin-left:auto}
+.account-actions button{padding:5px 9px;font-size:12px}
+.pool-import{margin-bottom:16px}.pool-import>summary{cursor:pointer;color:var(--text);font-weight:600;padding:12px 16px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.pool-import[open]>summary{margin-bottom:12px}
+.reference-area{margin:16px 0;border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--bg2)}
+.reference-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.reference-controls input[type=file]{max-width:100%;color:var(--muted);font-size:12px}
+.reference-dropzone{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;width:100%;min-height:100px;margin:8px 0 10px;padding:16px;border:1px dashed var(--line2);border-radius:8px;background:var(--panel);color:var(--text);box-shadow:none;cursor:pointer}
+.reference-dropzone small{color:var(--muted);font-size:12px}
+.reference-dropzone:hover,.reference-dropzone.is-dragging{border-color:var(--accent);background:var(--surface-hover)}
+.reference-dropzone.is-dragging{outline:2px solid var(--accent);outline-offset:2px}
+.reference-dropzone:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.reference-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:8px;margin-top:10px}
+.reference-item{display:flex;align-items:center;gap:9px;padding:9px;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
+.reference-item img{width:44px;height:44px;object-fit:cover;border-radius:5px}
+.reference-item .ref-info{flex:1;min-width:0}.reference-item .ref-info small{display:block;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.reference-item button{padding:3px 6px;background:transparent;color:var(--muted);box-shadow:none}
+.reference-urls{margin-top:10px}.reference-urls summary{cursor:pointer;color:var(--muted);font-size:12px}
+.reference-urls textarea{margin-top:8px}
+.shot-template{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.shot-template button{padding:6px 10px;font-size:12px}
+.play-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0}
+.play-options>div{min-width:0}
+.api-preview{margin-top:12px;color:var(--muted);font-size:12px}.api-preview summary{cursor:pointer}
+.result pre.out{font-size:11px}
+@media(max-width:768px){.pool-toolbar input{min-width:0;flex-basis:100%}.account-grid{grid-template-columns:1fr}.pool-toolbar select{flex:1;min-width:0}.account-metrics{gap:8px}}
 </style>
 </head>
 <body>
@@ -634,7 +819,7 @@
   <div class="hwrap">
     <div class="logo">
       <span class="dot"></span>muse2api <small>Muse 网页额度 · 反代 API</small>
-      <a href="https://github.com/czg86389-hub/muse2api" target="_blank" id="repoHomeLink" class="pill" style="margin-left:10px;text-decoration:none;color:var(--text);border-color:var(--line2);cursor:pointer" title="打开 GitHub 开源仓库 (https://github.com/czg86389-hub/muse2api)">
+      <a href="https://github.com/Breeze-mi/muse2api" target="_blank" id="repoHomeLink" class="pill" style="margin-left:10px;text-decoration:none;color:var(--text);border-color:var(--line2);cursor:pointer" title="打开 GitHub 开源仓库 (https://github.com/Breeze-mi/muse2api)">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" style="vertical-align:-2px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>
         <b>GitHub 仓库</b>
       </a>
@@ -652,6 +837,10 @@
         <input id="key" type="password" placeholder="粘贴 API Key" autocomplete="off">
         <button class="ghost mini" onclick="saveKey()">保存</button>
       </span>
+      <button id="themeToggle" class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="切换明暗主题" title="切换明暗主题">
+        <svg class="theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+        <svg class="theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z"/></svg>
+      </button>
       <select id="langSel" class="langsel" data-no-i18n onchange="setLang(this.value)" title="Language / 语言">
         <option value="zh">中文</option>
         <option value="en">English</option>
@@ -686,7 +875,7 @@
       <div class="nav-group">开发与集成</div>
       <button data-t="play">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-        <span>接口测试</span>
+        <span>创作工作台</span>
       </button>
       <button data-t="docs">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
@@ -723,7 +912,7 @@
     <h3>
       <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>
       仓库版本检测与更新
-      <a href="https://github.com/czg86389-hub/muse2api" target="_blank" id="repoPanelLink" class="tag" style="color:var(--accent)">czg86389-hub/muse2api ↗</a>
+      <a href="https://github.com/Breeze-mi/muse2api" target="_blank" id="repoPanelLink" class="tag" style="color:var(--accent)">Breeze-mi/muse2api ↗</a>
       <span id="repoBadge" class="badge info" style="margin-left:auto">检测中…</span>
     </h3>
     <div class="hint" id="repoStatusDesc" data-i18n="repo-status-desc">正在实时对比本地版本与 GitHub 官方仓库最新版本…（在线升级自动保留 <code>.env</code> 密钥与 <code>data/</code> 账号池及媒体数据）</div>
@@ -731,7 +920,7 @@
     <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <button onclick="upgradeNow()" id="btnRepoPull">⚡ 一键从 GitHub 在线更新并重启</button>
       <button class="ghost" onclick="loadRepoStatus(true)">🔍 立即重新检测更新</button>
-      <a id="repoCommitsLink" href="https://github.com/czg86389-hub/muse2api/commits/main" target="_blank" class="btnlike ghostlike" style="padding:7px 13px;font-size:12.5px">查看 GitHub 完整提交记录 ↗</a>
+      <a id="repoCommitsLink" href="https://github.com/Breeze-mi/muse2api/commits/main" target="_blank" class="btnlike ghostlike" style="padding:7px 13px;font-size:12.5px">查看 GitHub 完整提交记录 ↗</a>
     </div>
   </div>
 
@@ -803,6 +992,8 @@
       </div>
     </div>
 
+    <details class="pool-import">
+      <summary>添加账号 / 批量导入</summary>
     <div class="card">
       <h3>
         <svg class="h-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
@@ -817,6 +1008,9 @@
         <div class="add-acc-cookie">
           <label>Cookie 字符串</label>
           <textarea id="newCookie" rows="3" placeholder="hatch_sess=...; hatch_vml=...&#10;或批量：&#10;acc-01 | hatch_sess=...; hatch_vml=...&#10;acc-02 | hatch_sess=...; hatch_vml=..."></textarea>
+          <label for="cookieImportFile">读取 Cookie 文件（TXT / JSON）</label>
+          <input type="file" id="cookieImportFile" accept=".txt,.json,text/plain,application/json" onchange="readCookieImport(this)">
+          <div class="hint">支持 Cookie 字符串、多行批量文本、Cookie 字典和浏览器导出的 name/value JSON。</div>
         </div>
         <div class="add-acc-side">
           <div>
@@ -831,6 +1025,7 @@
       </div>
     </div>
 
+    </details>
     <div class="card">
       <div class="card-bar">
         <div class="card-bar-left">
@@ -845,7 +1040,18 @@
         </div>
       </div>
       <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」会真实打开 muse.ai 验证会话。</div>
-      <div class="tblwrap"><table>
+      <div class="pool-toolbar">
+        <input id="poolSearch" type="text" placeholder="搜索标签、账号 ID、代理或备注" aria-label="搜索账号" oninput="renderPool()">
+        <select id="poolFilter" aria-label="账号状态" onchange="renderPool()"><option value="all">全部状态</option><option value="ready">可用</option><option value="cooling">视频冷却</option><option value="error">异常</option><option value="unknown">未检测</option><option value="disabled">已禁用</option></select>
+        <select id="poolSort" aria-label="账号排序" onchange="renderPool()"><option value="attention">优先关注异常</option><option value="name">按标签排序</option><option value="used">最近使用</option><option value="quota">额度用量从低到高</option></select>
+        <div class="view-switch" role="group" aria-label="账号视图">
+          <button id="poolCardView" type="button" aria-pressed="true" onclick="setPoolView('cards')">卡片</button>
+          <button id="poolTableView" type="button" aria-pressed="false" onclick="setPoolView('table')">表格</button>
+        </div>
+      </div>
+      <div id="poolSummary" class="pool-summary"></div>
+      <div id="poolCards" class="account-grid" aria-live="polite"></div>
+      <div id="poolTable" class="tblwrap" hidden><table>
         <thead><tr>
           <th>标签</th><th>账号 ID</th><th>状态</th><th>有效期</th><th>额度</th><th data-i18n="col-enabled">启用</th><th>Cookie</th>
           <th>最后使用</th><th>备注</th><th>操作</th>
@@ -1263,34 +1469,64 @@
     </div>
   </section>
 
-  <!-- ==================== 接口测试 ==================== -->
   <section class="tab" id="tab-play">
-    <div class="card">
-      <h3>在线生图测试 <span class="tag">POST /v1/images/generations</span></h3>
-      <div class="hint">真实调用 muse.ai 生成，图片约 10–30 秒返回。</div>
-      <div class="row">
-        <div style="flex:3"><label>提示词</label>
-          <input type="text" id="imgPrompt" value="一只戴宇航头盔的柴犬，赛博朋克风格，霓虹灯背景"></div>
-        <div style="max-width:140px"><label>比例</label>
-          <select id="imgSize"><option>1:1</option><option>16:9</option><option>9:16</option><option>4:3</option><option>3:4</option></select></div>
-      </div>
-      <div style="margin-top:12px"><button class="primary-lg" id="imgBtn" onclick="runImage()">开始生成图片</button></div>
-      <div class="result" id="imgRes"></div>
+    <div class="page-head"><div><h1>创作工作台</h1><p class="page-sub">选择创作类型，填写分镜与素材，调整参数后生成。</p></div></div>
+    <div class="composer-tabs" role="tablist" aria-label="创作类型">
+      <button id="playVideoTab" type="button" role="tab" aria-selected="true" aria-controls="videoComposer" onclick="setPlayMode('video')">视频创作</button>
+      <button id="playImageTab" type="button" role="tab" aria-selected="false" aria-controls="imageComposer" onclick="setPlayMode('image')">图片创作</button>
     </div>
 
-    <div class="card">
-      <h3>在线生视频测试 <span class="tag">POST /v1/videos</span></h3>
-      <div class="hint">异步任务，一般 60–120 秒完成，页面会自动轮询进度。</div>
-      <div class="row">
-        <div style="flex:3"><label>提示词</label>
-          <input type="text" id="vidPrompt" value="一只橙色小猫在草地上慢慢走动，阳光明媚"></div>
-        <div style="max-width:110px"><label>时长(秒)</label>
-          <input type="number" id="vidDur" value="5" min="1" max="30"></div>
-        <div style="max-width:140px"><label>比例</label>
-          <select id="vidSize"><option>16:9</option><option>9:16</option><option>1:1</option></select></div>
+    <div id="videoComposer" role="tabpanel" aria-labelledby="playVideoTab">
+      <div class="composer-grid">
+        <div class="card composer-content">
+          <div class="card-bar"><h3>分镜与素材</h3><span class="tag">Muse 网页生成</span></div>
+          <label>创作方式</label><input id="vidMode" type="hidden" value="text">
+          <div class="creation-modes" role="group" aria-label="创作方式">
+            <button type="button" data-video-mode="text" aria-pressed="true" onclick="setVideoMode('text')">文生视频</button>
+            <button type="button" data-video-mode="image" aria-pressed="false" onclick="setVideoMode('image')">多素材参考</button>
+            <button type="button" data-video-mode="edit" aria-pressed="false" onclick="setVideoMode('edit')">视频编辑</button>
+            <button type="button" data-video-mode="extend" aria-pressed="false" onclick="setVideoMode('extend')">视频续拍</button>
+          </div>
+          <div class="shot-template"><button type="button" class="ghost" onclick="applyShotTemplate('dialogue')">双人对白模板</button><button type="button" class="ghost" onclick="applyShotTemplate('action')">动作分镜模板</button><button type="button" class="ghost" onclick="applyShotTemplate('edit')">视频改编模板</button><button type="button" class="ghost" onclick="applyShotTemplate('extend')">接续镜头模板</button></div>
+          <label for="vidPrompt">提示词 / 分镜脚本</label>
+          <textarea id="vidPrompt" rows="7" placeholder="描述人物、动作、镜头和对白；可按时间段编写分镜。">一只橙色小猫在草地上慢慢走动，阳光明媚</textarea>
+          <div id="vidReferenceArea" class="reference-area" hidden>
+            <label for="vidRefFiles">参考素材（图片 / 视频 / 音频，可多选）</label>
+            <button type="button" id="vidDropZone" class="reference-dropzone" data-ref-drop="vid" onclick="$('vidRefFiles').click()"><span>将素材拖到这里，或点击选择</span><small>支持多张图片、视频和音频，按拖入顺序追加</small></button><div class="reference-controls"><input type="file" hidden id="vidRefFiles" accept="image/*,video/*,audio/*" multiple onchange="addPlayReferences('vid',this)"><button type="button" class="ghost mini" onclick="clearPlayReferences('vid')">清空素材</button></div>
+            <div id="vidRefList" class="reference-list"></div>
+            <div id="vidSourceField" hidden><label for="vidSourceTask">或使用已完成的视频任务 ID</label><input id="vidSourceTask" type="text" placeholder="task_…" oninput="syncVideoControls()"></div>
+            <details class="reference-urls"><summary>使用素材 URL</summary><textarea id="vidRefUrls" rows="2" placeholder="每行一个素材 URL 或 data URL" oninput="renderPlayReferences('vid')"></textarea></details>
+            <div class="hint">最多 10 个素材，单个 40 MiB、合计 100 MiB；参考视频不超过 120 秒。上传顺序对应 @Image1、@Video1、@Audio1。</div>
+          </div>
+        </div>
+        <aside class="card composer-settings" aria-label="视频生成设置">
+          <h3>生成设置</h3>
+          <div class="play-options"><div><label for="vidDur">时长(秒)</label><input type="number" id="vidDur" value="5" min="4" max="30"></div><div><label for="vidSize">比例</label><select id="vidSize"><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option><option>3:4</option><option>21:9</option></select></div></div>
+          <label for="vidThread">旁聊方式</label><select id="vidThread"><option value="continue">继续上一次生成所在的旁聊</option><option value="new">新建旁聊</option></select>
+          <p class="hint">首次生成会新建旁聊；继续时沿用上次成功任务的账号。</p>
+          <button class="primary-lg composer-generate" id="vidBtn" onclick="runVideo()">开始生成视频</button>
+          <p class="hint">视频可能需要数分钟，页面会自动查询进度。</p>
+          <details class="api-preview"><summary>查看本次请求参数</summary><pre class="out" id="vidRequestPreview">提交后显示请求参数。</pre></details>
+        </aside>
       </div>
-      <div style="margin-top:12px"><button class="primary-lg" id="vidBtn" onclick="runVideo()">开始生成视频</button></div>
-      <div class="result" id="vidRes"></div>
+      <div class="card composer-output"><div class="card-bar"><h3>生成结果</h3><button type="button" class="ghost mini" onclick="goTab('tasks')">查看任务记录</button></div><p id="vidEmpty" class="hint">生成后在这里查看进度与成片。</p><div class="result" id="vidRes" role="status" aria-live="polite"></div></div>
+    </div>
+
+    <div id="imageComposer" role="tabpanel" aria-labelledby="playImageTab" hidden>
+      <div class="composer-grid">
+        <div class="card composer-content">
+          <div class="card-bar"><h3>画面与素材</h3><button type="button" class="ghost mini" onclick="applyShotTemplate('character')">角色定妆模板</button></div>
+          <label for="imgPrompt">提示词</label><textarea id="imgPrompt" rows="6">一只戴宇航头盔的柴犬，赛博朋克风格，霓虹灯背景</textarea>
+          <div class="reference-area"><label for="imgRefFiles">参考图片（可多选）</label><button type="button" id="imgDropZone" class="reference-dropzone" data-ref-drop="img" onclick="$('imgRefFiles').click()"><span>将图片拖到这里，或点击选择</span><small>支持多张图片，按拖入顺序追加</small></button><div class="reference-controls"><input type="file" hidden id="imgRefFiles" accept="image/*" multiple onchange="addPlayReferences('img',this)"><button type="button" class="ghost mini" onclick="clearPlayReferences('img')">清空素材</button></div><div id="imgRefList" class="reference-list"></div><details class="reference-urls"><summary>使用素材 URL</summary><textarea id="imgRefUrls" rows="2" placeholder="每行一个图片 URL 或 data URL" oninput="renderPlayReferences('img')"></textarea></details><div class="hint">按顺序使用 @Image1、@Image2 指代参考图。不上传素材时为文生图。</div></div>
+        </div>
+        <aside class="card composer-settings" aria-label="图片生成设置">
+          <h3>生成设置</h3><label for="imgSize">比例</label><select id="imgSize"><option>1:1</option><option>16:9</option><option>9:16</option><option>4:3</option><option>3:4</option></select>
+          <label for="imgThread">旁聊方式</label><select id="imgThread"><option value="continue">继续上一次生成所在的旁聊</option><option value="new">新建旁聊</option></select>
+          <p class="hint">图片与视频共用上一次成功生成的旁聊；首次生成会新建。继续旁聊时沿用原账号。</p>
+          <button class="primary-lg composer-generate" id="imgBtn" onclick="runImage()">开始生成图片</button><p class="hint">真实调用 muse.ai 生成，页面会自动查询任务结果。</p>
+        </aside>
+      </div>
+      <div class="card composer-output"><div class="card-bar"><h3>生成结果</h3><button type="button" class="ghost mini" onclick="goTab('tasks')">查看任务记录</button></div><p id="imgEmpty" class="hint">生成后在这里查看进度与图片。</p><div class="result" id="imgRes" role="status" aria-live="polite"></div></div>
     </div>
   </section>
 
@@ -1298,18 +1534,29 @@
   <section class="tab" id="tab-docs">
     <div class="card doc">
       <h3>接入说明</h3>
+      <div class="hint">本项目是 Muse 网页的 OpenAI 兼容子集。核心生成能力保留；参数可被接收并不代表网页能实施全部官方控制。</div>
       <div class="hint" data-i18n="docs-intro">
         接口与 OpenAI 风格对齐，下游项目只需改 <code>base_url</code> 和 <code>api_key</code>。
         <br>BASE URL：<code id="dBase">—</code>
       </div>
 
+      <details class="api-preview"><summary>参数实际支持范围</summary>
+        <div class="tblwrap"><table><thead><tr><th>参数</th><th>实际行为</th></tr></thead><tbody>
+          <tr><td class="mono">images / videos / audios</td><td>支持多素材参考，最多 10 个；多图生视频使用 images</td></tr>
+          <tr><td class="mono">n / mask</td><td>保留旧接收行为；当前每次返回一张图片，mask 不控制蒙版区域</td></tr>
+          <tr><td class="mono">temperature / top_p / max_*tokens</td><td>兼容接收，网页无法强制实施这些控制</td></tr>
+          <tr><td class="mono">tools / tool_choice</td><td>忽略工具声明，按普通问答返回，不支持自主 Agent</td></tr>
+          <tr><td class="mono">previous_task_id / video_mode</td><td>Muse 扩展；继续旁聊、视频编辑与续拍保持原实现</td></tr>
+          <tr><td class="mono">previous_response_id / file_id</td><td>尚未实现，返回明确错误</td></tr>
+        </tbody></table></div>
+      </details>
       <h4>1. 可用模型</h4>
       <div class="tblwrap"><table>
         <thead><tr><th>模型 ID</th><th>用途</th><th>接口</th></tr></thead>
         <tbody>
           <tr><td class="mono">muse-spark</td><td>文本 / 代码对话（支持流式）</td><td class="mono">POST /v1/chat/completions<br>POST /v1/responses</td></tr>
           <tr><td class="mono">muse-image</td><td>文生图 / 图像编辑</td><td class="mono">POST /v1/images/generations</td></tr>
-          <tr><td class="mono">muse-video</td><td>文生视频 / 图生视频</td><td class="mono">POST /v1/videos → GET /v1/videos/{id}</td></tr>
+          <tr><td class="mono">muse-video</td><td>文生视频 / 多图参考 / 视频编辑 / 续拍</td><td class="mono">POST /v1/videos → GET /v1/videos/{id}</td></tr>
         </tbody>
       </table></div>
       <div class="hint" style="margin-top:6px" data-i18n="models-hint">
@@ -1355,6 +1602,28 @@ curl -X POST <span class="s">"BASE/v1/videos"</span> \
 curl <span class="s">"BASE/v1/videos/task_xxx"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
 <span class="c"># → {"status":"succeeded","result":{"url":"/v1/media/xxx.mp4"}}</span></pre>
 
+      <h4>多素材与视频编辑</h4>
+      <div class="hint">图片、视频、音频按上传顺序编号，在提示词中使用 @Image1、@Video1、@Audio1。支持 JSON URL / data URL 与 multipart 文件上传；最多 10 个素材、单个 40 MiB、合计 100 MiB。</div>
+      <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="c"># 多图参考视频（角色 + 场景）</span>
+curl -X POST "BASE/v1/videos" \
+  -H "Authorization: Bearer $MUSE2API_KEY" \
+  -F 'prompt=@Image1 的角色走进 @Image2 的场景，保持面部和服装一致' \
+  -F seconds=10 -F size=9:16 \
+  -F images=@character.png -F images=@scene.png
+
+<span class="c"># 单图兼容字段：input_reference（文件或 JSON 的 image_url）</span>
+<span class="c"># 视频编辑：video_mode=edit + videos 数组，或下面的编辑端点</span>
+curl -X POST "BASE/v1/videos/edits" \
+  -H "Authorization: Bearer $MUSE2API_KEY" \
+  -F 'prompt=保留动作与镜头，将场景改为雨夜，不要续拍' -F video=@scene.mp4
+
+<span class="c"># 续拍已完成的视频（生成新的片段）</span>
+curl -X POST "BASE/v1/videos/extensions" \
+  -H "Authorization: Bearer $MUSE2API_KEY" -H "Content-Type: application/json" \
+  -d '{"prompt":"从结尾继续，角色走向门口","seconds":10,"video":{"id":"task_xxx"}}'
+
+<span class="c"># 继续旁聊：在 /v1/videos 请求中增加 previous_task_id；不等同于续拍视频</span></pre>
+      <div class="hint">这些接口通过 Muse 网页执行，提供常用参数和上传格式的兼容。file_id、角色库及官方模型的所有参数尚未实现。续拍结果是新片段，不会自动与原视频拼接。</div>
       <h4>5. Python（openai SDK 兼容）</h4>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="k">from</span> openai <span class="k">import</span> OpenAI
 <span class="k">import</span> time
@@ -1514,7 +1783,7 @@ t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s"
 </main>
 
 <footer style="max-width:1280px;margin:18px auto 32px;padding:12px 24px;text-align:center;color:var(--muted);font-size:12px;border-top:1px solid var(--line)">
-  <span>开源仓库：<a href="https://github.com/czg86389-hub/muse2api" target="_blank" style="color:var(--acc);text-decoration:none">GitHub · muse2api</a></span>
+  <span>开源仓库：<a href="https://github.com/Breeze-mi/muse2api" target="_blank" style="color:var(--acc);text-decoration:none">GitHub · muse2api</a> · 维护者：Breeze-mi</span>
 </footer>
   </div>
 </div>
@@ -1523,7 +1792,35 @@ t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s"
 
 <dialog id="mediaDialog" class="media-dialog" aria-labelledby="mediaPreviewTitle">
   <header><h2 id="mediaPreviewTitle" data-no-i18n></h2><button class="btn" type="button" onclick="closeMediaPreview()">关闭预览</button></header>
-  <div id="mediaPlayer"></div>
+  <div class="media-preview-layout">
+    <div class="media-preview-canvas">
+      <div id="mediaPlayer"></div>
+      <div id="mediaZoomControls" class="media-zoom-controls" hidden>
+        <button class="btn" type="button" onclick="zoomMediaBy(1/1.25)" aria-label="缩小">−</button>
+        <span id="mediaZoomLevel" data-no-i18n aria-label="相对适应窗口的缩放比例">100%</span>
+        <button class="btn" type="button" onclick="zoomMediaBy(1.25)" aria-label="放大">+</button>
+        <button class="btn" type="button" onclick="fitMediaPreview()">适应窗口</button>
+        <small>滚轮缩放 · 拖动查看 · 双击重置</small>
+      </div>
+    </div>
+    <aside class="media-prompt-panel" aria-label="生成详情">
+      <div class="media-prompt-heading"><h3>完整提示词</h3><button id="mediaCopyPrompt" class="btn" type="button" onclick="copyText($('mediaPreviewPrompt').textContent)">复制提示词</button></div>
+      <pre id="mediaPreviewPrompt" class="media-prompt-text" data-no-i18n tabindex="0"></pre>
+      <p id="mediaPromptMissing" class="hint" hidden>该历史文件未保存提示词，无法从成品准确恢复。</p>
+      <p id="mediaPreviewParams" class="hint" data-no-i18n></p>
+      <details id="mediaApiPromptDetails" hidden>
+        <summary>实际发送给 Muse 的提示词</summary>
+        <pre id="mediaPreviewApiPrompt" class="media-prompt-text" data-no-i18n tabindex="0"></pre>
+        <button class="btn" type="button" onclick="copyText($('mediaPreviewApiPrompt').textContent)">复制实际提示词</button>
+      </details>
+    </aside>
+  </div>
+  <footer class="media-preview-controls">
+    <button id="mediaPreviewPrev" class="btn" type="button" onclick="stepMediaPreview(-1)">上一项</button>
+    <button id="mediaPreviewNext" class="btn" type="button" onclick="stepMediaPreview(1)">下一项</button>
+    <span id="mediaPreviewInfo" data-no-i18n role="status"></span>
+    <a id="mediaPreviewDownload" class="ghost mini" download>下载原文件</a>
+  </footer>
 </dialog>
 
 <dialog id="proxyDialog" class="proxy-dialog" aria-labelledby="proxyTitle" aria-describedby="proxyHelp">
@@ -1574,6 +1871,135 @@ function setLang(v){
 }
 /* 整句：中文 → 英文 */
 const I18N_EN = {
+  "将图片拖到这里，或点击选择": "Drop images here, or click to choose",
+  "将素材拖到这里，或点击选择": "Drop references here, or click to choose",
+  "支持多张图片，按拖入顺序追加": "Multiple images, appended in drop order",
+  "支持多张图片、视频和音频，按拖入顺序追加": "Images, videos and audio, appended in drop order",
+  "请拖入本地文件，不支持文件夹": "Drop local files; folders are not supported",
+  "参考图片仅支持图片文件": "Image references must be image files",
+  "参考素材仅支持图片、视频或音频文件": "References must be images, videos or audio",
+  "预览图片": "Preview image",
+  "上一项": "Previous item",
+  "下一项": "Next item",
+  "下载原文件": "Download original",
+  "图片加载失败，请尝试下载原图": "Image unavailable. Try downloading the original.",
+
+  "本项目是 Muse 网页的 OpenAI 兼容子集。核心生成能力保留；参数可被接收并不代表网页能实施全部官方控制。": "This is an OpenAI-compatible subset backed by Muse's website. Accepting a parameter does not guarantee the website can apply every official control.",
+  "参数实际支持范围": "Actual parameter support",
+  "参数": "Parameter",
+  "实际行为": "Behavior",
+  "支持多素材参考，最多 10 个；多图生视频使用 images": "Up to 10 references; use images for multiple-image video generation",
+  "保留旧接收行为；当前每次返回一张图片，mask 不控制蒙版区域": "Existing requests remain accepted; one output image per call, with no mask control",
+  "兼容接收，网页无法强制实施这些控制": "Accepted for compatibility; the website cannot enforce these controls",
+  "忽略工具声明，按普通问答返回，不支持自主 Agent": "Tool declarations are ignored; ordinary text replies, no autonomous agents",
+  "Muse 扩展；继续旁聊、视频编辑与续拍保持原实现": "Muse extensions; conversation reuse and video editing/extension are preserved",
+  "尚未实现，返回明确错误": "Not implemented; returns an explicit error",
+  "选择创作类型，填写分镜与素材，调整参数后生成。": "Choose a creation type, prepare the prompt and references, then adjust settings and generate.",
+  "创作类型": "Creation type",
+  "分镜与素材": "Storyboard and references",
+  "画面与素材": "Image and references",
+  "Muse 网页生成": "Muse web generation",
+  "多素材参考": "Reference generation",
+  "视频编辑": "Video edit",
+  "视频续拍": "Video extension",
+  "提示词 / 分镜脚本": "Prompt / Storyboard",
+  "描述人物、动作、镜头和对白；可按时间段编写分镜。": "Describe characters, action, camera and dialogue. Use timed shots if helpful.",
+  "或使用已完成的视频任务 ID": "Or use a completed video task ID",
+  "生成设置": "Generation settings",
+  "视频生成设置": "Video generation settings",
+  "图片生成设置": "Image generation settings",
+  "首次生成会新建旁聊；继续时沿用上次成功任务的账号。": "The first generation starts a new conversation. Continuing uses the last successful task's account.",
+  "视频可能需要数分钟，页面会自动查询进度。": "Videos may take several minutes. This page polls progress automatically.",
+  "生成结果": "Generation result",
+  "查看任务记录": "View tasks",
+  "生成后在这里查看进度与成片。": "Progress and the generated video appear here.",
+  "生成后在这里查看进度与图片。": "Progress and the generated image appear here.",
+  "查看响应数据": "View response data",
+  "外观主题": "Appearance",
+  "切换明暗主题": "Toggle light and dark theme",
+  "切换到日间模式": "Switch to light theme",
+  "切换到夜间模式": "Switch to dark theme",
+  "读取 Cookie 文件（TXT / JSON）": "Read a Cookie file (TXT / JSON)",
+  "支持 Cookie 字符串、多行批量文本、Cookie 字典和浏览器导出的 name/value JSON。": "Accepts Cookie headers, multiline account batches, cookie dictionaries and browser-exported name/value JSON.",
+  "Cookie JSON 格式无效": "Invalid Cookie JSON",
+  "Cookie JSON 数组需要 name/value 字段": "Cookie JSON arrays need name/value fields",
+  "Cookie JSON 需要对象或数组": "Cookie JSON must be an object or array",
+  "Cookie 文件不能超过 2 MiB": "Cookie files must be within 2 MiB",
+  "读取 Cookie 文件失败": "Could not read the Cookie file",
+  "跟随系统": "System theme",
+  "日间模式": "Light theme",
+  "夜间模式": "Dark theme",
+  "添加账号 / 批量导入": "Add accounts / Bulk import",
+  "搜索标签、账号 ID、代理或备注": "Search labels, IDs, proxies or notes",
+  "搜索账号": "Search accounts",
+  "账号状态": "Account status",
+  "账号排序": "Account sorting",
+  "账号视图": "Account view",
+  "全部状态": "All statuses",
+  "视频冷却": "Video cooldown",
+  "优先关注异常": "Needs attention first",
+  "按标签排序": "Sort by label",
+  "最近使用": "Last used",
+  "额度用量从低到高": "Quota usage: low to high",
+  "卡片": "Cards",
+  "表格": "Table",
+  "全部": "All",
+  "成功任务": "Succeeded",
+  "失败任务": "Failed",
+  "统计基于保留的媒体任务记录": "Counts use retained media tasks",
+  "额度未查询": "Quota not queried",
+  "点击额度查询": "Click Quota to refresh",
+  "尚无检测记录": "No check recorded yet",
+  "没有匹配的账号；可调整筛选或添加账号": "No matching accounts. Adjust filters or add an account",
+  "创作工作台": "Creative workspace",
+  "图片创作": "Image creation",
+  "真实调用 muse.ai 生成，页面会自动查询任务结果。": "Generates through muse.ai. This page automatically polls the task result.",
+  "从角色参考图到分镜视频，在同一个旁聊里迭代创作。": "Develop character references and storyboard videos in the same conversation.",
+  "角色定妆模板": "Character reference",
+  "参考图片（可多选）": "Reference images (multiple allowed)",
+  "清空素材": "Clear references",
+  "使用素材 URL": "Use reference URLs",
+  "每行一个图片 URL 或 data URL": "One image URL or data URL per line",
+  "按顺序使用 @Image1、@Image2 指代参考图。不上传素材时为文生图。": "Refer to images in order as @Image1 and @Image2. No references means text-to-image.",
+  "视频创作": "Video creation",
+  "创作方式": "Creation mode",
+  "文生视频": "Text to video",
+  "多图 / 多素材生视频": "Multiple references to video",
+  "视频生视频 · 编辑": "Video to video: edit",
+  "视频生视频 · 续拍": "Video to video: extend",
+  "双人对白模板": "Dialogue scene",
+  "动作分镜模板": "Action storyboard",
+  "视频改编模板": "Video edit",
+  "接续镜头模板": "Continue a shot",
+  "参考素材（图片 / 视频 / 音频，可多选）": "References (images / videos / audio; multiple allowed)",
+  "使用素材 URL 或已生成视频任务": "Use URLs or a generated video task",
+  "每行一个素材 URL 或 data URL": "One reference URL or data URL per line",
+  "参考视频任务 ID（编辑 / 续拍使用）": "Source video task ID (edit / extend)",
+  "最多 10 个素材，单个 40 MiB、合计 100 MiB；参考视频不超过 120 秒。上传顺序对应 @Image1、@Video1、@Audio1。": "Up to 10 references: 40 MiB each, 100 MiB total. Source videos: up to 120 seconds. Use @Image1, @Video1 and @Audio1 in upload order.",
+  "查看本次请求参数": "View request parameters",
+  "提交后显示请求参数。": "Parameters appear after submission.",
+  "移除素材": "Remove reference",
+  "类型在提交后识别": "Type identified on submission",
+  "参考素材最多 10 个": "Up to 10 references are allowed",
+  "单个参考素材不能超过 40 MiB": "Each reference must be within 40 MiB",
+  "参考素材总大小不能超过 100 MiB": "References must be within 100 MiB in total",
+  "读取参考素材失败": "Could not read the reference file",
+  "已添加素材，请选择多素材生视频、编辑或续拍": "References added. Choose reference generation, edit or extend",
+  "请先添加参考素材": "Add reference material first",
+  "参考视频任务 ID 仅用于编辑或续拍": "Source video task IDs are used for editing or extending",
+  "参考素材最多 10 个（包含参考视频任务）": "Up to 10 references, including the source video task",
+  "视频时长需为 4–30 秒的整数": "Video duration must be an integer from 4 to 30 seconds",
+  "旁聊方式": "Conversation mode",
+  "继续上一次生成所在的旁聊": "Continue the last generation conversation",
+  "新建旁聊": "New conversation",
+  "图片与视频共用上一次成功生成的旁聊；首次生成会新建。继续旁聊时沿用原账号。": "Images and videos share the last successful generation conversation. The first generation starts a new one. Continuing uses the original account.",
+  "打开生成所在旁聊": "Open generation conversation",
+  "异步任务，视频可能需要数分钟，页面会自动轮询进度。": "Video generation may take several minutes. This page automatically polls task progress.",
+  "状态查询中断": "Progress monitoring interrupted",
+  "等待超过 30 分钟，请在任务记录查看结果，勿重复提交": "Waited over 30 minutes. Check Tasks for the result; do not submit again",
+  "状态查询暂时失败，请在任务记录查看结果，勿重复提交": "Progress queries failed temporarily. Check Tasks for the result; do not submit again",
+  "登录信息已变更，请在任务记录查看结果，勿重复提交": "Login changed. Check Tasks for the result; do not submit again",
+  "登录信息已变更，请重新提交": "Login changed. Submit again",
   "排队与生成时限": "Queue and generation timeouts",
   "排队不占用生成时限。任务获得并发槽位和账号后开始计算生成时间；重试时等待账号也不计入。": "Queue time does not consume the generation budget. Execution starts after acquiring a slot and account; retry account waits are excluded too.",
   "独立排队时限（秒，0 为不限）": "Separate queue timeout (seconds; 0 = unlimited)",
@@ -1636,7 +2062,7 @@ const I18N_EN = {
   "账号或任务正在使用中，请稍后重试 (HTTP 409)": "The account or task is busy; retry later (HTTP 409)",
   "muse2api · 账号池控制台": "muse2api · Account Pool Console",
   "Muse 网页额度 · 反代 API": "Muse web quota · Reverse-proxy API",
-  "打开 GitHub 开源仓库 (https://github.com/czg86389-hub/muse2api)": "Open the GitHub repository (https://github.com/czg86389-hub/muse2api)",
+  "打开 GitHub 开源仓库 (https://github.com/Breeze-mi/muse2api)": "Open the GitHub repository (https://github.com/Breeze-mi/muse2api)",
   "GitHub 仓库": "GitHub repo",
   "查看官方仓库最新版本状态与更新通知": "View the latest version status and update notices from the official repository",
   "版本检测": "Version check",
@@ -1875,6 +2301,20 @@ const I18N_EN = {
   "从未": "Never",
   "已复制": "Copied",
   "已复制到剪贴板": "Copied to clipboard",
+  "完整提示词": "Full prompt",
+  "复制提示词": "Copy prompt",
+  "查看完整提示词": "View full prompt",
+  "实际发送给 Muse 的提示词": "Prompt sent to Muse",
+  "复制实际提示词": "Copy sent prompt",
+  "适应窗口": "Fit to view",
+  "滚轮缩放 · 拖动查看 · 双击重置": "Scroll to zoom · Drag to pan · Double-click to reset",
+  "预览图片与完整提示词": "Preview image and full prompt",
+  "预览视频与完整提示词": "Preview video and full prompt",
+  "生成详情": "Generation details",
+  "缩小": "Zoom out",
+  "放大": "Zoom in",
+  "相对适应窗口的缩放比例": "Zoom relative to fit",
+  "该历史文件未保存提示词，无法从成品准确恢复。": "No prompt was saved for this file. It cannot be recovered accurately from the output.",
   "没有可复制的内容": "Nothing to copy",
   "复制失败，请手动选中复制": "Copy failed; please select and copy manually",
   "（先在右上角填入 API Key，这里会生成完整命令）": "(Enter the API Key in the top-right corner first; the full command will be generated here)",
@@ -1965,7 +2405,7 @@ const I18N_EN = {
   "🔔 检测到新版本更新！": "🔔 A new version is available!",
   "✓ 当前已是官方仓库最新版本": "✓ You are on the latest version of the official repository",
   "待鉴权": "Awaiting auth",
-  "确定立即从 GitHub 官方仓库 (czg86389-hub/muse2api) 拉取最新代码并自动重启服务吗？\n\n（注：本地 .env 密钥、账号池 Cookie 和已生成的媒体文件均会自动保留，不受任何影响）": "Pull the latest code from the official GitHub repository (czg86389-hub/muse2api) and restart the service now?\n\n(Note: your local .env keys, account pool cookies and generated media files are preserved automatically and will not be affected)",
+  "确定立即从 GitHub 官方仓库 (Breeze-mi/muse2api) 拉取最新代码并自动重启服务吗？\n\n（注：本地 .env 密钥、账号池 Cookie 和已生成的媒体文件均会自动保留，不受任何影响）": "Pull the latest code from the official GitHub repository (Breeze-mi/muse2api) and restart the service now?\n\n(Note: your local .env keys, account pool cookies and generated media files are preserved automatically and will not be affected)",
   "正在在线更新…": "Updating…",
   "更新完成": "Update complete",
   "正常": "OK",
@@ -2322,7 +2762,8 @@ function toast(msg, kind){
 
 async function api(path, opts){
   opts = opts || {};
-  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers || {});
+  const isMultipart = typeof FormData !== 'undefined' && opts.body instanceof FormData;
+  opts.headers = Object.assign(isMultipart ? {} : {'Content-Type':'application/json'}, opts.headers || {});
   const requestKey = KEY;
   const checksAuth = ['/admin/status', '/admin/accounts', '/admin/apikey'].includes(path);
   if (requestKey) opts.headers['Authorization'] = 'Bearer ' + requestKey;
@@ -2475,12 +2916,14 @@ async function copyText(v){
     await navigator.clipboard.writeText(v);
     toast('已复制到剪贴板', 'ok');
   }catch(e){
+    const focused = document.activeElement;
     const ta = document.createElement('textarea');   // 非 https 时的兜底
     ta.value = v; ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); toast('已复制到剪贴板', 'ok'); }
+    (document.querySelector('dialog[open]') || document.body).appendChild(ta); ta.select();
+    try { if (!document.execCommand('copy')) throw new Error('Copy rejected'); toast('已复制到剪贴板', 'ok'); }
     catch(_){ toast('复制失败，请手动选中复制', 'warn'); }
     ta.remove();
+    if (focused?.isConnected) focused.focus({preventScroll:true});
   }
 }
 async function copyEl(id){ await copyText($(id).value); }
@@ -2608,6 +3051,83 @@ function expiryBadge(a){
 
 /* ================= 账号池 ================= */
 let accounts = [];
+let poolView = 'cards';
+try { if (localStorage.getItem('muse2api_pool_view') === 'table') poolView = 'table'; } catch (e) {}
+
+function setPoolView(view){
+  poolView = view === 'table' ? 'table' : 'cards';
+  try { localStorage.setItem('muse2api_pool_view', poolView); } catch (e) {}
+  $('poolCards').hidden = poolView !== 'cards';
+  $('poolTable').hidden = poolView !== 'table';
+  $('poolCardView').setAttribute('aria-pressed', String(poolView === 'cards'));
+  $('poolTableView').setAttribute('aria-pressed', String(poolView === 'table'));
+}
+setPoolView(poolView);
+
+function poolState(a){
+  if (a.enabled === false) return 'disabled';
+  if (a.ok === false || a.essential_ok === false || (a.expires_at && a.expires_at <= Date.now()/1000)) return 'error';
+  if ((a.video_cooldown_until || 0) > Date.now()/1000 || a.video_cooldown_left > 0) return 'cooling';
+  return a.ok === true ? 'ready' : 'unknown';
+}
+const poolStateLabels = {ready:'可用', cooling:'视频冷却', error:'异常', unknown:'未检测', disabled:'已禁用'};
+const poolStateClasses = {ready:'ok', cooling:'warn', error:'bad', unknown:'info', disabled:'mute'};
+function filteredPoolAccounts(){
+  const query = $('poolSearch').value.trim().toLowerCase();
+  const filter = $('poolFilter').value;
+  const order = {error:0, cooling:1, unknown:2, ready:3, disabled:4};
+  const result = accounts.filter(a => (filter === 'all' || poolState(a) === filter)
+    && (!query || `${a.label || ''} ${a.id} ${a.proxy?.server || ''} ${a.note || ''}`.toLowerCase().includes(query)));
+  const sort = $('poolSort').value;
+  result.sort((a, b) => {
+    if (sort === 'used') return (b.last_used || 0) - (a.last_used || 0);
+    if (sort === 'quota') return (a.quota?.weekly_used_pct ?? 101) - (b.quota?.weekly_used_pct ?? 101);
+    if (sort === 'attention' && poolState(a) !== poolState(b)) return order[poolState(a)] - order[poolState(b)];
+    return (a.label || a.id).localeCompare(b.label || b.id);
+  });
+  return result;
+}
+function filterPool(state){ $('poolFilter').value = state; renderPool(); }
+function renderPoolSummary(){
+  const count = {};
+  for (const a of accounts) count[poolState(a)] = (count[poolState(a)] || 0) + 1;
+  $('poolSummary').innerHTML = `<button class="badge info" type="button" onclick="filterPool('all')">全部 ${accounts.length}</button>`
+    + Object.keys(poolStateLabels).filter(k => count[k]).map(k => `<button class="badge ${poolStateClasses[k]}" type="button" onclick="filterPool('${k}')">${poolStateLabels[k]} ${count[k]}</button>`).join('');
+}
+function accountQuota(a){
+  const q = a.quota || {};
+  const value = q.found && q.weekly_used_pct != null ? Number(q.weekly_used_pct) : null;
+  const pct = value != null && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
+  const color = pct >= 90 ? 'var(--bad)' : pct >= 75 ? 'var(--warn)' : 'var(--ok)';
+  return `<div class="account-quota"><div class="quota-rail"><span style="width:${pct || 0}%;background:${color}"></span></div>
+    <div class="quota-meta"><span>${esc(q.plan || '额度未查询')}${pct == null ? '' : ` · 已用 ${pct}%`}</span><span>${q.checked_at ? esc(ago(q.checked_at)) : '点击额度查询'}</span></div>
+    ${q.weekly_reset ? `<div class="quota-meta">重置：${esc(q.weekly_reset)}</div>` : ''}</div>`;
+}
+function accountCard(a){
+  const state = poolState(a);
+  // IDs are generated server-side; labels stay out of executable attributes.
+  return `<article class="account-card" data-state="${state}" data-id="${esc(a.id)}">
+    <div class="account-top"><div class="account-name"><b title="${esc(a.label || a.id)}">${esc(a.label || a.id)}</b><small class="mono">${esc(a.id)}</small></div>
+      <span class="badge ${poolStateClasses[state]}">${poolStateLabels[state]}</span>
+      <label class="switch" title="${a.enabled ? '点击禁用' : '点击启用'}"><input type="checkbox" ${a.enabled ? 'checked' : ''} aria-label="${esc(a.label || a.id)}" onchange="toggleAcc('${a.id}', this.checked)"><span class="slider"></span></label></div>
+    <dl class="account-metrics" title="统计基于保留的媒体任务记录"><div><dt>成功任务</dt><dd>${Number(a.media_success_count || 0)}</dd></div><div><dt>失败任务</dt><dd>${Number(a.media_fail_count || 0)}</dd></div><div><dt>最后使用</dt><dd>${esc(ago(a.last_used))}</dd></div></dl>
+    ${accountQuota(a)}
+    <div class="account-detail">${expiryBadge(a)}${a.video_24h_count == null ? '' : `<span>24h 视频 ${Number(a.video_24h_count)} 条</span>`}</div>
+    ${state === 'cooling' ? `<div class="account-detail"><span class="badge warn">${esc(fmtCooldownLeft(a.video_cooldown_left || Math.max(0, a.video_cooldown_until-Date.now()/1000)))}</span><span>视频冷却至 ${esc(fmtTime(a.video_cooldown_until))}，图片与对话可继续使用</span></div>` : ''}
+    <div class="account-detail"><span>${esc(a.proxy?.server || '默认网络')}</span>${proxyStatus(a)}</div>
+    <p class="account-note" title="${esc(a.note || '')}">${esc(a.note || '尚无检测记录')}</p>
+    <div class="account-actions"><button type="button" class="ghost" onclick="testAcc('${a.id}')">测试</button><button type="button" class="ghost" onclick="keepaliveOne('${a.id}')">保活</button><button type="button" class="ghost" onclick="queryQuota('${a.id}',this)">额度</button><button type="button" class="ghost account-tasks" onclick="openAccountTasks('${a.id}')">任务</button>
+      <div class="more-wrap"><button type="button" class="ghost more-trigger" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event,this)">···</button><div class="more-menu" role="menu">
+        <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button><button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}')">改名</button><button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>
+        ${state === 'cooling' ? `<button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除视频冷却</button>` : ''}
+        <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}')">删除</button></div></div></div></article>`;
+}
+function openAccountTasks(id){
+  $('taskSearch').value = id;
+  for (const field of ['taskStatusFilter', 'taskKindFilter', 'taskDateFrom', 'taskDateTo']) $(field).value = '';
+  taskPage = 1;
+  goTab('tasks');
+}
 
 function proxyStatus(account){
   if (!account.proxy) return '';
@@ -2652,11 +3172,24 @@ async function loadPool(){
       bar.style.display = 'none';
     }
 
-    if (!accounts.length){
-      $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">还没有账号。去「获取 Cookie」页签按三步导入一个</td></tr>';
+    renderPool();
+  }catch(e){
+    $('poolCards').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+    $('poolBody').innerHTML = authOK === false
+      ? '<tr><td colspan="10" class="empty">🔑 请先在右上角填入 API Key 并点「保存」</td></tr>'
+      : `<tr><td colspan="10" class="empty">加载失败：${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderPool(){
+  const visible = filteredPoolAccounts();
+  renderPoolSummary();
+  $('poolCards').innerHTML = visible.map(accountCard).join('') || '<div class="empty">没有匹配的账号；可调整筛选或添加账号</div>';
+    if (!visible.length){
+      $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">没有匹配的账号；可调整筛选或添加账号</td></tr>';
       return;
     }
-    $('poolBody').innerHTML = accounts.map(a => {
+    $('poolBody').innerHTML = visible.map(a => {
       const ok = a.ok;
       const badge = !a.enabled ? '<span class="badge mute">已禁用</span>'
                   : ok === true  ? '<span class="badge ok">● 可用</span>'
@@ -2684,21 +3217,16 @@ async function loadPool(){
             <button class="ghost mini more-trigger" type="button" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event, this)">···</button>
             <div class="more-menu" role="menu">
               <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button>
-              <button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}','${esc(a.label)}')">改名</button>
+              <button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}')">改名</button>
               <button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>${a.video_cooldown_left > 0 ? `
               <button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除视频冷却</button>` : ''}
               <div class="menu-sep"></div>
-              <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}','${esc(a.label)}')">删除</button>
+              <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}')">删除</button>
             </div>
           </div>
         </div></td>
       </tr>`;
     }).join('');
-  }catch(e){
-    $('poolBody').innerHTML = authOK === false
-      ? '<tr><td colspan="10" class="empty">🔑 请先在右上角填入 API Key 并点「保存」</td></tr>'
-      : `<tr><td colspan="10" class="empty">加载失败：${esc(e.message)}</td></tr>`;
-  }
 }
 
 async function clearCooldown(aid){
@@ -2736,15 +3264,42 @@ document.addEventListener('click', closeRowMenus);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRowMenus(); });
 window.addEventListener('scroll', closeRowMenus, true);
 
+function accountImportBody(raw, label){
+  if (/^[\[{]/.test(raw)) {
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (e) { throw new Error('Cookie JSON 格式无效'); }
+    if (Array.isArray(parsed)) {
+      if (!parsed.every(item => item && typeof item.name === 'string' && typeof item.value === 'string')) throw new Error('Cookie JSON 数组需要 name/value 字段');
+      const cookies = {}, expires = {};
+      for (const item of parsed) {
+        cookies[item.name] = item.value;
+        const expiry = Number(item.expirationDate ?? item.expires);
+        if (Number.isFinite(expiry) && expiry > 0) expires[item.name] = Math.floor(expiry);
+      }
+      return {label, cookies, expires};
+    }
+    if (!parsed || typeof parsed !== 'object') throw new Error('Cookie JSON 需要对象或数组');
+    if (parsed.cookies && typeof parsed.cookies === 'object' && !Array.isArray(parsed.cookies)) return {label:label || parsed.label || '', cookies:parsed.cookies, expires:parsed.cookies_exp || parsed.expires || {}};
+    return {label, cookie_header:raw};
+  }
+  return raw.split(/\r?\n/).filter(line => line.trim()).length > 1 ? {batch:raw} : {label, cookie_header:raw};
+}
+async function readCookieImport(input){
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) return toast('Cookie 文件不能超过 2 MiB', 'warn');
+  try { $('newCookie').value = await file.text(); }
+  catch (e) { toast('读取 Cookie 文件失败', 'bad'); }
+}
 async function addAccount(fromManual){
   const labelEl = $(fromManual ? 'mLabel' : 'newLabel');
   const ckEl    = $(fromManual ? 'mCookie' : 'newCookie');
   const label = labelEl.value.trim();
   const raw = ckEl.value.trim();
   if (!raw) return toast('请先粘贴 Cookie', 'warn');
-  const lines = raw.split('\n').map(s => s.trim()).filter(Boolean);
-  const body = (lines.length > 1) ? {batch: raw} : {label: label, cookie_header: raw};
   try{
+    const body = accountImportBody(raw, label);
     const r = await api('/admin/accounts', {method:'POST', body: JSON.stringify(body)});
     if (r.warning) toast(r.warning, 'warn');
     else toast(`成功导入 ${r.count} 个账号`, 'ok');
@@ -2909,6 +3464,7 @@ async function toggleAcc(id, enabled){
 }
 
 async function renameAcc(id, old){
+  old = old ?? accounts.find(a => a.id === id)?.label ?? id;
   const label = prompt('新的账号标签：', old);
   if (label === null || !label.trim()) return;
   try{
@@ -2927,6 +3483,7 @@ async function updateCookies(id){
 }
 
 async function delAcc(id, label){
+  label = label ?? accounts.find(a => a.id === id)?.label ?? id;
   if (!confirm(`确定删除账号「${label}」？此操作不可撤销。`)) return;
   try{
     await api(`/admin/accounts/${id}`, {method:'DELETE'});
@@ -2939,6 +3496,20 @@ let allTasks = [];
 let taskPage = 1;
 let taskPageSize = 20;
 let taskSortDesc = true;
+
+function openTaskPrompt(id){
+  const task = allTasks.find(item => item.id === id);
+  if (!task) return;
+  const result = task.result || {};
+  const media = {...task, name:result.filename || task.id, task_id:task.id,
+    url:result.url || task.url || '', bytes:result.bytes || result.size || 0};
+  openMediaPreview(media.name,media);
+}
+$('taskBody').addEventListener('click', e => {
+  const trigger = e.target.closest('[data-task-prompt]');
+  if (!trigger || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault(); openTaskPrompt(trigger.dataset.taskPrompt);
+});
 
 function _normTaskStatus(st){
   if (st === 'completed' || st === 'succeeded') return 'succeeded';
@@ -3042,7 +3613,7 @@ function renderTasks(){
     const accountText = accountLabel ? accountLabel + ' (' + item.account + ')' : item.account;
     let out = '—';
     if (item.result && item.result.url){
-      out = `<a class="task-res-link" href="${esc(item.result.url)}" target="_blank">查看结果 ↗</a>${item.result.bytes ? ` <span class="mono">${fmtBytes(item.result.bytes)}</span>` : ''}`;
+      out = `<a class="task-res-link" href="${esc(item.result.url)}" target="_blank" rel="noopener noreferrer" data-task-prompt="${esc(item.id)}">查看结果 ↗</a>${item.result.bytes ? ` <span class="mono">${fmtBytes(item.result.bytes)}</span>` : ''}`;
     } else if (item.error){
       out = `<span style="color:var(--bad)">${esc(item.error).slice(0,120)}</span>`;
     }
@@ -3052,7 +3623,7 @@ function renderTasks(){
     return `<tr>
       <td class="mono"><b style="color:var(--text)">${esc(item.id)}</b>${item.account ? `<br><small>${esc(accountText)} · #${item.attempt || 1}</small>` : ''}</td>
       <td>${kindBadge}</td>
-      <td><span class="ellip" title="${esc(item.prompt)}">${esc(item.prompt)}</span></td>
+      <td><button type="button" class="task-prompt-btn" data-task-prompt="${esc(item.id)}" title="查看完整提示词">${esc(item.prompt)}</button></td>
       <td><span class="badge ${cls}">${esc(item.status)}</span></td>
       <td class="mono">${taskDuration(item)}</td>
       <td class="mono">${fmtTime(item.created_at)}</td>
@@ -3109,8 +3680,96 @@ let _selectedMedia = new Set();
 let _mediaKind = '';
 let _mediaPage = 1;
 let _mediaPageSize = 24;
+let _previewMediaName = '';
+let _previewStandalone = false;
+const _mediaZoom = {image:null, scale:1, x:0, y:0, width:0, height:0, drag:null};
+
+function applyMediaZoom(){
+  const z = _mediaZoom, stage = $('mediaPlayer');
+  if (!z.image || !z.width) return;
+  const width = z.width*z.scale, height = z.height*z.scale;
+  z.x = width <= stage.clientWidth ? (stage.clientWidth-width)/2 : Math.min(0,Math.max(stage.clientWidth-width,z.x));
+  z.y = height <= stage.clientHeight ? (stage.clientHeight-height)/2 : Math.min(0,Math.max(stage.clientHeight-height,z.y));
+  z.image.style.transform = `translate(${z.x}px,${z.y}px) scale(${z.scale})`;
+  $('mediaZoomLevel').textContent = `${Math.round(z.scale*100)}%`;
+}
+
+function fitMediaPreview(){
+  const z = _mediaZoom, stage = $('mediaPlayer');
+  if (!z.image?.naturalWidth || !stage.clientWidth || !stage.clientHeight) return;
+  const fit = Math.min(stage.clientWidth/z.image.naturalWidth,stage.clientHeight/z.image.naturalHeight);
+  z.width = z.image.naturalWidth*fit; z.height = z.image.naturalHeight*fit;
+  z.image.style.width = `${z.width}px`; z.image.style.height = `${z.height}px`;
+  z.scale = 1; z.x = 0; z.y = 0;
+  applyMediaZoom();
+}
+
+function zoomMediaAt(scale, x, y){
+  const z = _mediaZoom;
+  if (!z.image?.naturalWidth || !z.width || !Number.isFinite(scale)) return;
+  const next = Math.max(.25,Math.min(8,scale)), factor = next/z.scale;
+  z.x = x-(x-z.x)*factor; z.y = y-(y-z.y)*factor; z.scale = next;
+  applyMediaZoom();
+}
+
+function zoomMediaBy(factor){
+  const stage = $('mediaPlayer');
+  zoomMediaAt(_mediaZoom.scale*factor,stage.clientWidth/2,stage.clientHeight/2);
+}
+
+$('mediaPlayer').addEventListener('wheel', e => {
+  if (!_mediaZoom.image?.naturalWidth) return;
+  e.preventDefault();
+  const stage = $('mediaPlayer'), rect = stage.getBoundingClientRect();
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
+  const delta = Math.max(-200,Math.min(200,e.deltaY*unit));
+  zoomMediaAt(_mediaZoom.scale*Math.exp(-delta*.002),e.clientX-rect.left,e.clientY-rect.top);
+}, {passive:false});
+$('mediaPlayer').addEventListener('dblclick', fitMediaPreview);
+$('mediaPlayer').addEventListener('pointerdown', e => {
+  if (!_mediaZoom.image?.naturalWidth || !e.isPrimary || e.button !== 0) return;
+  e.preventDefault();
+  _mediaZoom.drag = {id:e.pointerId,x:e.clientX,y:e.clientY};
+  $('mediaPlayer').setPointerCapture(e.pointerId);
+  $('mediaPlayer').classList.add('is-dragging');
+});
+$('mediaPlayer').addEventListener('pointermove', e => {
+  const z = _mediaZoom, drag = z.drag;
+  if (!drag || drag.id !== e.pointerId) return;
+  z.x += e.clientX-drag.x; z.y += e.clientY-drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  applyMediaZoom();
+});
+function endMediaDrag(){
+  const stage = $('mediaPlayer'), drag = _mediaZoom.drag;
+  _mediaZoom.drag = null;
+  stage.classList.remove('is-dragging');
+  if (drag && stage.hasPointerCapture(drag.id)) stage.releasePointerCapture(drag.id);
+}
+for (const type of ['pointerup','pointercancel','lostpointercapture']) $('mediaPlayer').addEventListener(type,endMediaDrag);
+new ResizeObserver(fitMediaPreview).observe($('mediaPlayer'));
+
+function showMediaPrompt(media){
+  const prompt = typeof media.prompt === 'string' ? media.prompt : '';
+  const actual = typeof media.api_prompt === 'string' ? media.api_prompt : '';
+  $('mediaPreviewPrompt').textContent = prompt;
+  $('mediaPreviewPrompt').hidden = !prompt;
+  $('mediaCopyPrompt').disabled = !prompt;
+  $('mediaPromptMissing').hidden = !!prompt;
+  $('mediaPreviewApiPrompt').textContent = actual;
+  $('mediaApiPromptDetails').hidden = !actual || actual === prompt;
+  $('mediaApiPromptDetails').open = false;
+  $('mediaPreviewParams').textContent = [media.model,media.size,
+    media.seconds ? `${media.seconds}s` : '',media.created_at ? fmtTime(media.created_at) : '',media.task_id].filter(Boolean).join(' · ');
+}
 
 function releaseMediaPlayer(){
+  endMediaDrag();
+  Object.assign(_mediaZoom,{image:null,scale:1,x:0,y:0,width:0,height:0});
+  $('mediaPlayer').classList.remove('is-image');
+  $('mediaZoomControls').hidden = true;
+  const image = $('mediaPlayer').querySelector('img');
+  if (image) { image.onload = image.onerror = null; image.removeAttribute('src'); }
   const video = $('mediaPlayer').querySelector('video');
   if (video){
     video.pause();
@@ -3122,19 +3781,72 @@ function releaseMediaPlayer(){
 
 function closeMediaPreview(){
   releaseMediaPlayer();
+  _previewMediaName = '';
+  _previewStandalone = false;
   if ($('mediaDialog').open) $('mediaDialog').close();
 }
 
-$('mediaDialog').addEventListener('close', releaseMediaPlayer);
+$('mediaDialog').addEventListener('close', () => {
+  // A queued close event can arrive after another preview has already opened.
+  if (!$('mediaDialog').open) { releaseMediaPlayer(); _previewMediaName = ''; }
+});
 $('mediaDialog').addEventListener('click', e => {
   if (e.target === $('mediaDialog')) closeMediaPreview();
 });
+$('mediaDialog').addEventListener('keydown', e => {
+  if (e.target.closest('video,input,textarea,select,[contenteditable="true"],.media-prompt-panel')) return;
+  if (e.key === '+' || e.key === '=' || e.key === '-') {
+    if (_mediaZoom.image) { e.preventDefault(); zoomMediaBy(e.key === '-' ? 1/1.25 : 1.25); }
+    return;
+  }
+  if (e.key === '0') { e.preventDefault(); fitMediaPreview(); return; }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault(); stepMediaPreview(e.key === 'ArrowLeft' ? -1 : 1);
+  }
+});
 
-function openMediaPreview(name){
-  const media = _allMedia.find(m => m.name === name && m.kind === 'video');
+function stepMediaPreview(step){
+  if (_previewStandalone) return;
+  const list = getFilteredMedia();
+  const index = list.findIndex(m => m.name === _previewMediaName);
+  if (list[index + step]) openMediaPreview(list[index + step].name);
+}
+
+function openMediaPreview(name, standalone=null){
+  const media = standalone || _allMedia.find(m => m.name === name);
   if (!media) return;
   releaseMediaPlayer();
+  _previewMediaName = name;
+  _previewStandalone = !!standalone;
+  showMediaPrompt(media);
   $('mediaPreviewTitle').textContent = name;
+  const list = standalone ? [media] : getFilteredMedia(), index = standalone ? 0 : list.findIndex(m => m.name === name);
+  $('mediaPreviewPrev').disabled = index <= 0;
+  $('mediaPreviewNext').disabled = index < 0 || index >= list.length - 1;
+  $('mediaPreviewDownload').hidden = !media.url;
+  if (media.url) $('mediaPreviewDownload').href = media.url;
+  else $('mediaPreviewDownload').removeAttribute('href');
+  $('mediaPreviewDownload').download = name;
+  $('mediaPreviewInfo').textContent = fmtBytes(media.bytes);
+  if (!$('mediaDialog').open) $('mediaDialog').showModal();
+  if (!media.url) {
+    $('mediaPlayer').textContent = LANG === 'en' ? 'This task has no generated media yet.' : '该任务暂时没有生成媒体';
+    return;
+  }
+  if (media.kind !== 'video') {
+    const image = document.createElement('img');
+    image.className = 'preview-image'; image.alt = name;
+    image.draggable = false;
+    _mediaZoom.image = image;
+    $('mediaPlayer').classList.add('is-image');
+    $('mediaZoomControls').hidden = false;
+    $('mediaZoomLevel').textContent = '100%';
+    image.onload = () => { fitMediaPreview(); $('mediaPreviewInfo').textContent = `${image.naturalWidth} × ${image.naturalHeight} · ${fmtBytes(media.bytes)}`; };
+    image.onerror = () => { $('mediaPreviewInfo').textContent = LANG === 'en' ? 'Image unavailable. Try downloading the original.' : '图片加载失败，请尝试下载原图'; };
+    image.src = media.url;
+    $('mediaPlayer').appendChild(image);
+    return;
+  }
   const video = document.createElement('video');
   video.controls = true;
   video.playsInline = true;
@@ -3142,15 +3854,20 @@ function openMediaPreview(name){
   // The original video URL is assigned only after an explicit click.
   video.src = media.url;
   $('mediaPlayer').appendChild(video);
-  if (!$('mediaDialog').open) $('mediaDialog').showModal();
   video.play().catch(() => {}); // Controls remain available if autoplay is blocked.
 }
 
 $('mediaGrid').addEventListener('click', e => {
-  const trigger = e.target.closest('[data-play-video]');
+  const remove = e.target.closest('[data-delete-media]');
+  if (remove) { delSingleMedia(remove.closest('.tile').dataset.name); return; }
+  const trigger = e.target.closest('[data-preview-media],[data-play-video]');
   if (!trigger || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   openMediaPreview(trigger.closest('.tile').dataset.name);
+});
+
+$('mediaGrid').addEventListener('change', e => {
+  if (e.target.matches('[data-select-media]')) toggleMediaSelect(e.target.closest('.tile').dataset.name);
 });
 
 function getFilteredMedia(){
@@ -3271,11 +3988,11 @@ function renderMedia(){
   $('mediaGrid').innerHTML = slice.map(m => {
     const isSel = _selectedMedia.has(m.name);
     const kindLabel = m.kind === 'video' ? '视频' : '图片';
-    const openTip = m.kind === 'video' ? '播放视频' : '打开';
+    const openTip = m.kind === 'video' ? '播放视频' : '预览图片';
     return `
     <div class="tile ${isSel ? 'selected' : ''}" data-name="${esc(m.name)}">
       <label class="check-tag" title="勾选以批量操作" onclick="event.stopPropagation()">
-        <input type="checkbox" class="tile-check" ${isSel ? 'checked' : ''} onchange="toggleMediaSelect('${esc(m.name)}')">
+        <input type="checkbox" class="tile-check" ${isSel ? 'checked' : ''} data-select-media>
       </label>
       <span class="tile-kind ${m.kind === 'video' ? 'is-vid' : 'is-img'}">${kindLabel}</span>
       ${m.kind === 'video'
@@ -3283,18 +4000,18 @@ function renderMedia(){
             ${m.thumbnail_url ? `<img src="${esc(m.thumbnail_url)}" loading="lazy" decoding="async" alt="" onerror="this.hidden=true">` : ''}
             <span class="play-icon" aria-hidden="true">▶</span>
           </button>`
-        : `<div class="thumb"><img src="${esc(m.url)}" loading="lazy" alt=""></div>`}
+        : `<button type="button" class="thumb" data-preview-media aria-label="预览图片" title="预览图片"><img src="${esc(m.url)}" loading="lazy" decoding="async" alt="${esc(m.name)}"></button>`}
       <div class="meta">
         <div class="nm" title="${esc(m.name)}">${esc(m.name)}</div>
         <div style="margin-top:3px">${fmtBytes(m.bytes)} · ${fmtTime(m.mtime)}</div>
         <div class="ac">
-          <a class="tile-ic-btn info" href="${esc(m.url)}" target="_blank" ${m.kind === 'video' ? 'data-play-video' : ''} title="${openTip}" aria-label="${openTip}">
+          <a class="tile-ic-btn info" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer" ${m.kind === 'video' ? 'data-play-video' : 'data-preview-media'} title="${openTip}" aria-label="${openTip}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </a>
           <a class="tile-ic-btn" href="${esc(m.url)}" download title="下载" aria-label="下载">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </a>
-          <button type="button" class="tile-ic-btn danger" onclick="delSingleMedia('${esc(m.name)}')" title="删除" aria-label="删除">
+          <button type="button" class="tile-ic-btn danger" data-delete-media title="删除" aria-label="删除">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
           </button>
         </div>
@@ -3365,80 +4082,299 @@ async function loadMedia(){
 }
 
 /* ================= 在线测试 ================= */
+const lastMediaThreads = new Map();
+const playReferences = {img: [], vid: []};
+function setPlayMode(mode){
+  mode = mode === 'image' ? 'image' : 'video';
+  $('imageComposer').hidden = mode !== 'image';
+  $('videoComposer').hidden = mode !== 'video';
+  $('playImageTab').setAttribute('aria-selected', String(mode === 'image'));
+  $('playVideoTab').setAttribute('aria-selected', String(mode === 'video'));
+  try { localStorage.setItem('muse2api_play_mode', mode); } catch (e) {}
+}
+function syncVideoControls(){
+  const mode = $('vidMode')?.value || 'text';
+  const hasRefs = playReferences.vid.length || playReferenceUrls('vid').length || $('vidSourceTask')?.value.trim();
+  if ($('vidReferenceArea')) $('vidReferenceArea').hidden = mode === 'text' && !hasRefs;
+  if ($('vidSourceField')) $('vidSourceField').hidden = !['edit','extend'].includes(mode) && !$('vidSourceTask')?.value.trim();
+  if (typeof document !== 'undefined') document.querySelectorAll('[data-video-mode]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.videoMode === mode)));
+}
+function setVideoMode(mode){ $('vidMode').value = mode; syncVideoControls(); }
+function playReferenceUrls(kind){
+  return ($(kind + 'RefUrls')?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+}
+function validatePlayReferences(kind){
+  const files = playReferences[kind];
+  if (files.length + playReferenceUrls(kind).length > 10) throw new Error('参考素材最多 10 个');
+  if (files.some(ref => ref.file.size > 40 * 1024 * 1024)) throw new Error('单个参考素材不能超过 40 MiB');
+  if (files.reduce((sum, ref) => sum + ref.file.size, 0) > 100 * 1024 * 1024) throw new Error('参考素材总大小不能超过 100 MiB');
+}
+function playFileType(file){
+  const type = (file.type || '').split('/')[0];
+  if (['image','video','audio'].includes(type)) return type;
+  if (file.type && file.type !== 'application/octet-stream') return '';
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (['png','jpg','jpeg','webp','gif','bmp','avif','heic','heif'].includes(ext)) return 'image';
+  if (['mp4','webm','mov','m4v','avi','mkv'].includes(ext)) return 'video';
+  if (['mp3','wav','m4a','aac','ogg','flac'].includes(ext)) return 'audio';
+  return '';
+}
+function addPlayFiles(kind, files){
+  files = Array.from(files || []);
+  if (!files.length) return toast('请拖入本地文件，不支持文件夹', 'warn');
+  if (files.some(file => !playFileType(file) || (kind === 'img' && playFileType(file) !== 'image'))) {
+    return toast(kind === 'img' ? '参考图片仅支持图片文件' : '参考素材仅支持图片、视频或音频文件', 'warn');
+  }
+  const added = [];
+  for (const file of files) {
+    if (playReferences[kind].some(ref => ref.file.name === file.name && ref.file.size === file.size && ref.file.lastModified === file.lastModified)) continue;
+    const ref = {file, preview: playFileType(file) === 'image' ? URL.createObjectURL(file) : ''};
+    playReferences[kind].push(ref); added.push(ref);
+  }
+  try { validatePlayReferences(kind); }
+  catch (e) {
+    for (const ref of added) { if (ref.preview) URL.revokeObjectURL(ref.preview); playReferences[kind].splice(playReferences[kind].indexOf(ref), 1); }
+    toast(e.message, 'warn');
+  }
+  renderPlayReferences(kind);
+}
+function addPlayReferences(kind, input){
+  if (input.files?.length) addPlayFiles(kind, input.files);
+  input.value = '';
+}
+function initReferenceDropZones(){
+  const isFileDrag = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+  // Dropping outside the target must not navigate away from an active generation.
+  for (const event of ['dragover','drop']) document.addEventListener(event, e => {
+    if (isFileDrag(e)) e.preventDefault();
+  });
+  document.querySelectorAll('[data-ref-drop]').forEach(zone => {
+    let depth = 0;
+    zone.addEventListener('dragenter', e => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault(); depth++; zone.classList.add('is-dragging');
+    });
+    zone.addEventListener('dragover', e => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+    });
+    zone.addEventListener('dragleave', () => {
+      if (--depth <= 0) { depth = 0; zone.classList.remove('is-dragging'); }
+    });
+    zone.addEventListener('drop', e => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault(); e.stopPropagation(); depth = 0; zone.classList.remove('is-dragging');
+      addPlayFiles(zone.dataset.refDrop, e.dataTransfer.files);
+    });
+  });
+}
+function removePlayReference(kind, index){
+  const ref = playReferences[kind].splice(index, 1)[0];
+  if (ref?.preview) URL.revokeObjectURL(ref.preview);
+  renderPlayReferences(kind);
+}
+function clearPlayReferences(kind){
+  for (const ref of playReferences[kind]) if (ref.preview) URL.revokeObjectURL(ref.preview);
+  playReferences[kind] = [];
+  if ($(kind + 'RefUrls')) $(kind + 'RefUrls').value = '';
+  if (kind === 'vid' && $('vidSourceTask')) $('vidSourceTask').value = '';
+  renderPlayReferences(kind);
+}
+function renderPlayReferences(kind){
+  const counts = {image:0, video:0, audio:0, file:0};
+  $(kind + 'RefList').innerHTML = playReferences[kind].map((ref, index) => {
+    const type = playFileType(ref.file);
+    const tag = {image:'Image',video:'Video',audio:'Audio'}[type] || 'File';
+    const key = Object.hasOwn(counts, type) ? type : 'file';
+    return `<div class="reference-item">${ref.preview ? `<img src="${esc(ref.preview)}" alt="">` : ''}<div class="ref-info"><b>@${tag}${++counts[key]}</b><small title="${esc(ref.file.name)}">${esc(ref.file.name)} · ${fmtBytes(ref.file.size)}</small></div><button type="button" aria-label="移除素材" onclick="removePlayReference('${kind}',${index})">×</button></div>`;
+  }).join('') + playReferenceUrls(kind).map((url, index) => `<div class="reference-item"><div class="ref-info"><b>URL ${index+1}</b><small>类型在提交后识别</small></div></div>`).join('');
+  if (kind === 'vid') syncVideoControls();
+}
+function fileDataUrl(file){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('读取参考素材失败'));
+    reader.readAsDataURL(file);
+  });
+}
+async function imageReferenceOptions(){
+  validatePlayReferences('img');
+  const images = [];
+  const files = [...playReferences.img], urls = playReferenceUrls('img');
+  for (const ref of files) images.push(await fileDataUrl(ref.file));
+  images.push(...urls);
+  return images.length ? {images} : {};
+}
+function videoRequestBody(payload){
+  validatePlayReferences('vid');
+  const urls = playReferenceUrls('vid');
+  const refs = playReferences.vid;
+  const mode = $('vidMode')?.value || 'text';
+  const sourceId = ($('vidSourceTask')?.value || '').trim();
+  const hasRefs = refs.length + urls.length > 0 || !!sourceId;
+  if (mode === 'text' && hasRefs) throw new Error('已添加素材，请选择多素材生视频、编辑或续拍');
+  if (mode !== 'text' && !hasRefs) throw new Error('请先添加参考素材');
+  if (sourceId && !['edit','extend'].includes(mode)) throw new Error('参考视频任务 ID 仅用于编辑或续拍');
+  if (sourceId && refs.length + urls.length >= 10) throw new Error('参考素材最多 10 个（包含参考视频任务）');
+  if (['edit','extend'].includes(mode)) payload.video_mode = mode;
+  const path = sourceId ? (mode === 'extend' ? '/v1/videos/extensions' : '/v1/videos/edits') : '/v1/videos';
+  if (sourceId) payload.video = {id:sourceId};
+  const preview = {...payload, ...(hasRefs ? {images: [...refs.map(ref => `[上传文件] ${ref.file.name}`), ...urls.map(url => url.startsWith('data:') ? '[Data URL 素材]' : url)]} : {})};
+  if ($('vidRequestPreview')) $('vidRequestPreview').textContent = JSON.stringify(preview, null, 2);
+  if (!refs.length) return {path, body: JSON.stringify({...payload, ...(urls.length ? {images:urls} : {})})};
+  const form = new FormData();
+  for (const [key, value] of Object.entries(payload)) form.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+  for (const ref of refs) form.append('images', ref.file, ref.file.name);
+  for (const url of urls) form.append('images', url);
+  return {path, body:form};
+}
+function applyShotTemplate(kind){
+  if (kind === 'character') {
+    $('imgPrompt').value = '短剧角色定妆：一位年轻女性侦探，黑色风衣，短发，冷静坚定。生成同一人物的正面、侧面和半身参考，服装、面部特征和发型一致，纯净背景，无文字。';
+    $('imgSize').value = '3:4';
+    return;
+  }
+  const templates = {
+    dialogue: ['image', '0–3秒：@Image1 的角色在咖啡馆窗边坐下，中景。\n3–7秒：切到 @Image2 的角色近景，轻声说：“你终于来了。”\n7–10秒：两人对视，镜头缓慢后拉。\n角色面部、服装和发型与参考图一致，动作自然，中文对白，无字幕、无水印。'],
+    action: ['image', '0–3秒：@Image1 的角色进入 @Image2 的场景，镜头跟随。\n3–6秒：角色停下，注意到桌上的信封。\n6–10秒：手部特写拿起信封，切回角色表情。\n保持角色和场景一致，动作连贯，无字幕、无水印。'],
+    edit: ['edit', '编辑 @Video1，不要续拍。保留原视频的角色、动作节奏和镜头运动，将场景改为雨夜，增加路灯反光和自然雨声。无字幕、无水印。'],
+    extend: ['extend', '从 @Video1 的最后一帧无缝接续，保持人物、服装、场景、光线和声音一致。角色缓慢转身并走向门口，镜头跟随，不重复已有镜头。无字幕、无水印。']
+  };
+  const template = templates[kind];
+  if (!template) return;
+  setVideoMode(template[0]); $('vidPrompt').value = template[1];
+  $('vidDur').value = '10'; $('vidSize').value = '9:16';
+}
+async function mediaThreadStoreKey(scope){
+  // Keep API keys out of persisted storage names; origin already isolates servers.
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scope));
+  return 'muse2api_last_media_task_' + Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+}
+async function mediaThreadOptions(selectId, scope){
+  if ($(selectId).value !== 'continue') return {};
+  let last = lastMediaThreads.get(scope);
+  try {
+    const key = await mediaThreadStoreKey(scope);
+    if (!last && key) last = JSON.parse(localStorage.getItem(key) || 'null');
+  } catch (e) {}
+  return last?.id ? {previous_task_id: last.id} : {};
+}
+async function rememberMediaThread(task, scope){
+  if (!task.id) return;
+  const last = {id: task.id};
+  lastMediaThreads.set(scope, last);
+  try {
+    const key = await mediaThreadStoreKey(scope);
+    if (key) localStorage.setItem(key, JSON.stringify(last));
+  } catch (e) {}
+}
+function mediaThreadLink(task){
+  if (!/^[A-Za-z0-9_-]{1,256}$/.test(task.thread_id || '') || task.thread_id === 'new') return '';
+  return `<p><a href="https://muse.ai/thread/${encodeURIComponent(task.thread_id)}" target="_blank" rel="noopener noreferrer">打开生成所在旁聊</a></p>`;
+}
+async function pollMediaTask(path, task, box, t0, scope){
+  const deadline = Date.now() + 30 * 60 * 1000;
+  let failures = 0;
+  while (!['completed', 'succeeded'].includes(task.status)) {
+    if (task.status === 'failed') throw new Error(task.error?.message || task.error || '生成失败');
+    if (Date.now() >= deadline) {
+      const error = new Error('等待超过 30 分钟，请在任务记录查看结果，勿重复提交');
+      error.monitorOnly = true;
+      throw error;
+    }
+    box.textContent = `任务 ${task.id} · ${task.status} · 已等待 ${Math.floor((Date.now()-t0)/1000)} 秒`;
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    try {
+      if (KEY !== scope) throw new Error('登录信息已变更，请在任务记录查看结果，勿重复提交');
+      task = await api(path + encodeURIComponent(task.id));
+      failures = 0;
+    } catch (e) {
+      if (KEY !== scope || ++failures >= 6) {
+        const error = new Error(KEY !== scope ? e.message : '状态查询暂时失败，请在任务记录查看结果，勿重复提交');
+        error.monitorOnly = true;
+        throw error;
+      }
+    }
+  }
+  return task;
+}
+function bindGenerationPreview(box, task, prompt, kind, url, bytes){
+  const media = {...task, prompt:task.prompt || prompt, kind, url, bytes,
+    name:task.result?.filename || task.id || (kind === 'video' ? '生成的视频' : '生成的图片'), task_id:task.id};
+  box.onclick = e => {
+    if (e.target.closest('[data-generated-preview]')) openMediaPreview(media.name,media);
+  };
+}
+
 async function runImage(){
   const btn = $('imgBtn'), box = $('imgRes');
   const prompt = $('imgPrompt').value.trim();
   if (!prompt) return toast('请输入提示词', 'warn');
+  const scope = KEY, t0 = Date.now();
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…';
   box.className = 'result show';
+  if ($('imgEmpty')) $('imgEmpty').hidden = true;
   box.innerHTML = '<span class="spin"></span>正在提交图片任务，生成期间会持续查询状态…';
-  const t0 = Date.now();
   try{
+    const options = await mediaThreadOptions('imgThread', scope);
+    const references = await imageReferenceOptions();
+    if (KEY !== scope) throw new Error('登录信息已变更，请重新提交');
     let r = await api('/v1/images/tasks', {method:'POST',
-      body: JSON.stringify({prompt, size: $('imgSize').value, timeout:600})});
-    const taskId = r.id;
-    const deadline = Date.now() + 15 * 60 * 1000;
-    let failures = 0;
-    while (r.status !== 'completed') {
-      if (Date.now() >= deadline) throw new Error('等待超过 15 分钟，请在任务记录查看结果，勿重复提交');
-      if (r.status === 'failed') throw new Error(r.error || '图片生成失败');
-      box.textContent = `任务 ${taskId} · ${r.status} · 已等待 ${Math.floor((Date.now()-t0)/1000)} 秒`;
-      await new Promise(resolve => setTimeout(resolve, 3000));
-      try {
-        r = await api('/v1/images/tasks/' + encodeURIComponent(taskId));
-        failures = 0;
-      } catch (e) {
-        if (++failures >= 6) throw new Error('状态查询暂时失败，请在任务记录查看，勿重复提交');
-      }
-    }
+      body: JSON.stringify({prompt, size: $('imgSize').value, timeout:600, ...options, ...references})});
+    r = await pollMediaTask('/v1/images/tasks/', r, box, t0, scope);
+    await rememberMediaThread(r, scope);
     const it = r.data[0];
     box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
       <span class="mono" style="color:var(--muted);margin-left:10px">${((Date.now()-t0)/1000).toFixed(1)}s · ${fmtBytes(it.bytes)}</span>
-      <img src="${esc(it.url)}" alt="">
-      <pre class="out">${esc(JSON.stringify(r, null, 2))}</pre>`;
-    loadMedia();
+      ${mediaThreadLink(r)}<button type="button" class="result-media-preview" data-generated-preview title="预览图片与完整提示词"><img src="${esc(it.url)}" alt="生成的图片，点击预览与查看提示词"></button>
+      <button type="button" class="ghost mini" data-generated-preview>查看完整提示词</button>
+      <details class="api-preview"><summary>查看响应数据</summary><pre class="out">${esc(JSON.stringify(r, null, 2))}</pre></details>`;
+    bindGenerationPreview(box,r,prompt,'image',it.url,it.bytes);
+    loadMedia(); loadTasks();
   }catch(e){
-    box.innerHTML = `<b style="color:var(--bad)">✗ 生成失败</b><pre class="out">${esc(e.message)}</pre>`;
+    box.innerHTML = `<b style="color:var(--bad)">${e.monitorOnly ? '状态查询中断' : '✗ 生成失败'}</b><pre class="out">${esc(e.message)}</pre>`;
   }finally{ btn.disabled = false; btn.textContent = '开始生成图片'; }
 }
-
 async function runVideo(){
   const btn = $('vidBtn'), box = $('vidRes');
   const prompt = $('vidPrompt').value.trim();
   if (!prompt) return toast('请输入提示词', 'warn');
+  const scope = KEY, t0 = Date.now();
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…';
   box.className = 'result show';
+  if ($('vidEmpty')) $('vidEmpty').hidden = true;
   box.innerHTML = '<span class="spin"></span>正在创建视频任务…';
-  const t0 = Date.now();
   try{
-    const t = await api('/v1/videos', {method:'POST', body: JSON.stringify({
-      prompt, duration: parseInt($('vidDur').value) || 5, size: $('vidSize').value})});
-    const tick = async () => {
-      const s = await api('/v1/videos/' + t.id);
-      const el = ((Date.now()-t0)/1000).toFixed(0);
-      if (s.status === 'succeeded' || s.status === 'completed'){
-        const vurl = (s.result && s.result.url) || s.url || '';
-        const vbytes = (s.result && s.result.bytes) || 0;
-        box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
-          <span class="mono" style="color:var(--muted);margin-left:10px">${el}s · ${fmtBytes(vbytes)}</span>
-          <video src="${esc(vurl)}" controls playsinline></video>
-          <pre class="out">${esc(JSON.stringify(s, null, 2))}</pre>`;
-        btn.disabled = false; btn.textContent = '开始生成视频';
-        loadMedia(); loadTasks();
-      }else if (s.status === 'failed'){
-        box.innerHTML = `<b style="color:var(--bad)">✗ 生成失败</b><pre class="out">${esc(s.error||'')}</pre>`;
-        btn.disabled = false; btn.textContent = '开始生成视频';
-      }else{
-        box.innerHTML = `<span class="spin"></span>任务 ${esc(s.status)} · 已等待 ${el}s（视频通常 60–120 秒）…`;
-        setTimeout(tick, 4000);
-      }
-    };
-    tick();
+    const options = await mediaThreadOptions('vidThread', scope);
+    if (KEY !== scope) throw new Error('登录信息已变更，请重新提交');
+    const seconds = Number($('vidDur').value);
+    if (!Number.isInteger(seconds) || seconds < 4 || seconds > 30) throw new Error('视频时长需为 4–30 秒的整数');
+    const request = videoRequestBody({prompt, seconds:String(seconds), size: $('vidSize').value, ...options});
+    let task = await api(request.path, {method:'POST', body:request.body});
+    task = await pollMediaTask('/v1/videos/', task, box, t0, scope);
+    await rememberMediaThread(task, scope);
+    const vurl = task.result?.url || task.url || '';
+    const vbytes = task.result?.bytes || 0;
+    box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
+      <span class="mono" style="color:var(--muted);margin-left:10px">${((Date.now()-t0)/1000).toFixed(1)}s · ${fmtBytes(vbytes)}</span>
+      ${mediaThreadLink(task)}<video src="${esc(vurl)}" controls playsinline></video>
+      <button type="button" class="ghost mini" data-generated-preview>预览视频与完整提示词</button>
+      <details class="api-preview"><summary>查看响应数据</summary><pre class="out">${esc(JSON.stringify(task, null, 2))}</pre></details>`;
+    bindGenerationPreview(box,task,prompt,'video',vurl,vbytes);
+    loadMedia(); loadTasks();
   }catch(e){
-    box.innerHTML = `<b style="color:var(--bad)">✗ 创建任务失败</b><pre class="out">${esc(e.message)}</pre>`;
-    btn.disabled = false; btn.textContent = '开始生成视频';
-  }
+    box.innerHTML = `<b style="color:var(--bad)">${e.monitorOnly ? '状态查询中断' : '✗ 生成失败'}</b><pre class="out">${esc(e.message)}</pre>`;
+  }finally{ btn.disabled = false; btn.textContent = '开始生成视频'; }
 }
+if ($('playVideoTab')) {
+  let mode = 'video';
+  try { mode = localStorage.getItem('muse2api_play_mode') || mode; } catch (e) {}
+  setPlayMode(mode);
+  syncVideoControls();
+}
+if (typeof document !== 'undefined') initReferenceDropZones();
 
 /* ================= 官方仓库实时更新检测、弹窗通知与一键升级 ================= */
 let _notifiedSha = localStorage.getItem('muse2api_notified_sha') || '';

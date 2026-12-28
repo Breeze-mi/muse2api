@@ -4,8 +4,96 @@ let _selectedMedia = new Set();
 let _mediaKind = '';
 let _mediaPage = 1;
 let _mediaPageSize = 24;
+let _previewMediaName = '';
+let _previewStandalone = false;
+const _mediaZoom = {image:null, scale:1, x:0, y:0, width:0, height:0, drag:null};
+
+function applyMediaZoom(){
+  const z = _mediaZoom, stage = $('mediaPlayer');
+  if (!z.image || !z.width) return;
+  const width = z.width*z.scale, height = z.height*z.scale;
+  z.x = width <= stage.clientWidth ? (stage.clientWidth-width)/2 : Math.min(0,Math.max(stage.clientWidth-width,z.x));
+  z.y = height <= stage.clientHeight ? (stage.clientHeight-height)/2 : Math.min(0,Math.max(stage.clientHeight-height,z.y));
+  z.image.style.transform = `translate(${z.x}px,${z.y}px) scale(${z.scale})`;
+  $('mediaZoomLevel').textContent = `${Math.round(z.scale*100)}%`;
+}
+
+function fitMediaPreview(){
+  const z = _mediaZoom, stage = $('mediaPlayer');
+  if (!z.image?.naturalWidth || !stage.clientWidth || !stage.clientHeight) return;
+  const fit = Math.min(stage.clientWidth/z.image.naturalWidth,stage.clientHeight/z.image.naturalHeight);
+  z.width = z.image.naturalWidth*fit; z.height = z.image.naturalHeight*fit;
+  z.image.style.width = `${z.width}px`; z.image.style.height = `${z.height}px`;
+  z.scale = 1; z.x = 0; z.y = 0;
+  applyMediaZoom();
+}
+
+function zoomMediaAt(scale, x, y){
+  const z = _mediaZoom;
+  if (!z.image?.naturalWidth || !z.width || !Number.isFinite(scale)) return;
+  const next = Math.max(.25,Math.min(8,scale)), factor = next/z.scale;
+  z.x = x-(x-z.x)*factor; z.y = y-(y-z.y)*factor; z.scale = next;
+  applyMediaZoom();
+}
+
+function zoomMediaBy(factor){
+  const stage = $('mediaPlayer');
+  zoomMediaAt(_mediaZoom.scale*factor,stage.clientWidth/2,stage.clientHeight/2);
+}
+
+$('mediaPlayer').addEventListener('wheel', e => {
+  if (!_mediaZoom.image?.naturalWidth) return;
+  e.preventDefault();
+  const stage = $('mediaPlayer'), rect = stage.getBoundingClientRect();
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
+  const delta = Math.max(-200,Math.min(200,e.deltaY*unit));
+  zoomMediaAt(_mediaZoom.scale*Math.exp(-delta*.002),e.clientX-rect.left,e.clientY-rect.top);
+}, {passive:false});
+$('mediaPlayer').addEventListener('dblclick', fitMediaPreview);
+$('mediaPlayer').addEventListener('pointerdown', e => {
+  if (!_mediaZoom.image?.naturalWidth || !e.isPrimary || e.button !== 0) return;
+  e.preventDefault();
+  _mediaZoom.drag = {id:e.pointerId,x:e.clientX,y:e.clientY};
+  $('mediaPlayer').setPointerCapture(e.pointerId);
+  $('mediaPlayer').classList.add('is-dragging');
+});
+$('mediaPlayer').addEventListener('pointermove', e => {
+  const z = _mediaZoom, drag = z.drag;
+  if (!drag || drag.id !== e.pointerId) return;
+  z.x += e.clientX-drag.x; z.y += e.clientY-drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  applyMediaZoom();
+});
+function endMediaDrag(){
+  const stage = $('mediaPlayer'), drag = _mediaZoom.drag;
+  _mediaZoom.drag = null;
+  stage.classList.remove('is-dragging');
+  if (drag && stage.hasPointerCapture(drag.id)) stage.releasePointerCapture(drag.id);
+}
+for (const type of ['pointerup','pointercancel','lostpointercapture']) $('mediaPlayer').addEventListener(type,endMediaDrag);
+new ResizeObserver(fitMediaPreview).observe($('mediaPlayer'));
+
+function showMediaPrompt(media){
+  const prompt = typeof media.prompt === 'string' ? media.prompt : '';
+  const actual = typeof media.api_prompt === 'string' ? media.api_prompt : '';
+  $('mediaPreviewPrompt').textContent = prompt;
+  $('mediaPreviewPrompt').hidden = !prompt;
+  $('mediaCopyPrompt').disabled = !prompt;
+  $('mediaPromptMissing').hidden = !!prompt;
+  $('mediaPreviewApiPrompt').textContent = actual;
+  $('mediaApiPromptDetails').hidden = !actual || actual === prompt;
+  $('mediaApiPromptDetails').open = false;
+  $('mediaPreviewParams').textContent = [media.model,media.size,
+    media.seconds ? `${media.seconds}s` : '',media.created_at ? fmtTime(media.created_at) : '',media.task_id].filter(Boolean).join(' · ');
+}
 
 function releaseMediaPlayer(){
+  endMediaDrag();
+  Object.assign(_mediaZoom,{image:null,scale:1,x:0,y:0,width:0,height:0});
+  $('mediaPlayer').classList.remove('is-image');
+  $('mediaZoomControls').hidden = true;
+  const image = $('mediaPlayer').querySelector('img');
+  if (image) { image.onload = image.onerror = null; image.removeAttribute('src'); }
   const video = $('mediaPlayer').querySelector('video');
   if (video){
     video.pause();
@@ -17,19 +105,72 @@ function releaseMediaPlayer(){
 
 function closeMediaPreview(){
   releaseMediaPlayer();
+  _previewMediaName = '';
+  _previewStandalone = false;
   if ($('mediaDialog').open) $('mediaDialog').close();
 }
 
-$('mediaDialog').addEventListener('close', releaseMediaPlayer);
+$('mediaDialog').addEventListener('close', () => {
+  // A queued close event can arrive after another preview has already opened.
+  if (!$('mediaDialog').open) { releaseMediaPlayer(); _previewMediaName = ''; }
+});
 $('mediaDialog').addEventListener('click', e => {
   if (e.target === $('mediaDialog')) closeMediaPreview();
 });
+$('mediaDialog').addEventListener('keydown', e => {
+  if (e.target.closest('video,input,textarea,select,[contenteditable="true"],.media-prompt-panel')) return;
+  if (e.key === '+' || e.key === '=' || e.key === '-') {
+    if (_mediaZoom.image) { e.preventDefault(); zoomMediaBy(e.key === '-' ? 1/1.25 : 1.25); }
+    return;
+  }
+  if (e.key === '0') { e.preventDefault(); fitMediaPreview(); return; }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault(); stepMediaPreview(e.key === 'ArrowLeft' ? -1 : 1);
+  }
+});
 
-function openMediaPreview(name){
-  const media = _allMedia.find(m => m.name === name && m.kind === 'video');
+function stepMediaPreview(step){
+  if (_previewStandalone) return;
+  const list = getFilteredMedia();
+  const index = list.findIndex(m => m.name === _previewMediaName);
+  if (list[index + step]) openMediaPreview(list[index + step].name);
+}
+
+function openMediaPreview(name, standalone=null){
+  const media = standalone || _allMedia.find(m => m.name === name);
   if (!media) return;
   releaseMediaPlayer();
+  _previewMediaName = name;
+  _previewStandalone = !!standalone;
+  showMediaPrompt(media);
   $('mediaPreviewTitle').textContent = name;
+  const list = standalone ? [media] : getFilteredMedia(), index = standalone ? 0 : list.findIndex(m => m.name === name);
+  $('mediaPreviewPrev').disabled = index <= 0;
+  $('mediaPreviewNext').disabled = index < 0 || index >= list.length - 1;
+  $('mediaPreviewDownload').hidden = !media.url;
+  if (media.url) $('mediaPreviewDownload').href = media.url;
+  else $('mediaPreviewDownload').removeAttribute('href');
+  $('mediaPreviewDownload').download = name;
+  $('mediaPreviewInfo').textContent = fmtBytes(media.bytes);
+  if (!$('mediaDialog').open) $('mediaDialog').showModal();
+  if (!media.url) {
+    $('mediaPlayer').textContent = LANG === 'en' ? 'This task has no generated media yet.' : '该任务暂时没有生成媒体';
+    return;
+  }
+  if (media.kind !== 'video') {
+    const image = document.createElement('img');
+    image.className = 'preview-image'; image.alt = name;
+    image.draggable = false;
+    _mediaZoom.image = image;
+    $('mediaPlayer').classList.add('is-image');
+    $('mediaZoomControls').hidden = false;
+    $('mediaZoomLevel').textContent = '100%';
+    image.onload = () => { fitMediaPreview(); $('mediaPreviewInfo').textContent = `${image.naturalWidth} × ${image.naturalHeight} · ${fmtBytes(media.bytes)}`; };
+    image.onerror = () => { $('mediaPreviewInfo').textContent = LANG === 'en' ? 'Image unavailable. Try downloading the original.' : '图片加载失败，请尝试下载原图'; };
+    image.src = media.url;
+    $('mediaPlayer').appendChild(image);
+    return;
+  }
   const video = document.createElement('video');
   video.controls = true;
   video.playsInline = true;
@@ -37,15 +178,20 @@ function openMediaPreview(name){
   // The original video URL is assigned only after an explicit click.
   video.src = media.url;
   $('mediaPlayer').appendChild(video);
-  if (!$('mediaDialog').open) $('mediaDialog').showModal();
   video.play().catch(() => {}); // Controls remain available if autoplay is blocked.
 }
 
 $('mediaGrid').addEventListener('click', e => {
-  const trigger = e.target.closest('[data-play-video]');
+  const remove = e.target.closest('[data-delete-media]');
+  if (remove) { delSingleMedia(remove.closest('.tile').dataset.name); return; }
+  const trigger = e.target.closest('[data-preview-media],[data-play-video]');
   if (!trigger || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   openMediaPreview(trigger.closest('.tile').dataset.name);
+});
+
+$('mediaGrid').addEventListener('change', e => {
+  if (e.target.matches('[data-select-media]')) toggleMediaSelect(e.target.closest('.tile').dataset.name);
 });
 
 function getFilteredMedia(){
@@ -166,11 +312,11 @@ function renderMedia(){
   $('mediaGrid').innerHTML = slice.map(m => {
     const isSel = _selectedMedia.has(m.name);
     const kindLabel = m.kind === 'video' ? '视频' : '图片';
-    const openTip = m.kind === 'video' ? '播放视频' : '打开';
+    const openTip = m.kind === 'video' ? '播放视频' : '预览图片';
     return `
     <div class="tile ${isSel ? 'selected' : ''}" data-name="${esc(m.name)}">
       <label class="check-tag" title="勾选以批量操作" onclick="event.stopPropagation()">
-        <input type="checkbox" class="tile-check" ${isSel ? 'checked' : ''} onchange="toggleMediaSelect('${esc(m.name)}')">
+        <input type="checkbox" class="tile-check" ${isSel ? 'checked' : ''} data-select-media>
       </label>
       <span class="tile-kind ${m.kind === 'video' ? 'is-vid' : 'is-img'}">${kindLabel}</span>
       ${m.kind === 'video'
@@ -178,18 +324,18 @@ function renderMedia(){
             ${m.thumbnail_url ? `<img src="${esc(m.thumbnail_url)}" loading="lazy" decoding="async" alt="" onerror="this.hidden=true">` : ''}
             <span class="play-icon" aria-hidden="true">▶</span>
           </button>`
-        : `<div class="thumb"><img src="${esc(m.url)}" loading="lazy" alt=""></div>`}
+        : `<button type="button" class="thumb" data-preview-media aria-label="预览图片" title="预览图片"><img src="${esc(m.url)}" loading="lazy" decoding="async" alt="${esc(m.name)}"></button>`}
       <div class="meta">
         <div class="nm" title="${esc(m.name)}">${esc(m.name)}</div>
         <div style="margin-top:3px">${fmtBytes(m.bytes)} · ${fmtTime(m.mtime)}</div>
         <div class="ac">
-          <a class="tile-ic-btn info" href="${esc(m.url)}" target="_blank" ${m.kind === 'video' ? 'data-play-video' : ''} title="${openTip}" aria-label="${openTip}">
+          <a class="tile-ic-btn info" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer" ${m.kind === 'video' ? 'data-play-video' : 'data-preview-media'} title="${openTip}" aria-label="${openTip}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </a>
           <a class="tile-ic-btn" href="${esc(m.url)}" download title="下载" aria-label="下载">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </a>
-          <button type="button" class="tile-ic-btn danger" onclick="delSingleMedia('${esc(m.name)}')" title="删除" aria-label="删除">
+          <button type="button" class="tile-ic-btn danger" data-delete-media title="删除" aria-label="删除">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
           </button>
         </div>

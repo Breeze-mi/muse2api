@@ -10,6 +10,7 @@ import threading
 import time
 
 import json
+from urllib.parse import urlsplit
 
 
 class Response:
@@ -41,9 +42,10 @@ class Client:
             body = json.dumps(json_data).encode()
             hdr["content-type"] = "application/json"
         hdr["content-length"] = str(len(body))
+        target = urlsplit(path)
         scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-                 "method": method, "scheme": "http", "path": path,
-                 "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "method": method, "scheme": "http", "path": target.path,
+                 "raw_path": target.path.encode(), "query_string": target.query.encode(), "root_path": "",
                  "headers": [(k.lower().encode(), v.encode()) for k, v in hdr.items()],
                  "server": ("test", 80), "client": ("test", 1)}
         messages = []
@@ -59,7 +61,11 @@ class Client:
         async def send(message):
             messages.append(message)
 
-        await self.app(scope, receive, send)
+        try:
+            await self.app(scope, receive, send)
+        except Exception:
+            if not any(m["type"] == "http.response.start" and m["status"] == 500 for m in messages):
+                raise
         status = next(m["status"] for m in messages if m["type"] == "http.response.start")
         return Response(status, b"".join(m.get("body", b"") for m in messages))
 
@@ -95,7 +101,7 @@ async def check(source, home):
         if references is None and kwargs.get("reference_image"):
             references = [kwargs["reference_image"]]
         calls.append((prompt, kind, timeout, references or []))
-        assert release.wait(2), "test worker not released"
+        assert release.wait(10), "test worker not released"
         if "FAIL_FIXTURE" in prompt:
             raise module.MuseGenerationError("fixture generation failed")
         return {"filename": media.name, "size": media.stat().st_size,
@@ -129,16 +135,15 @@ async def check(source, home):
     module._run_generation = generation
     headers = {"Authorization": "Bearer test-only"}
     async with Client(module.app, headers) as client:
-        # Old endpoint blocks until result; the new endpoint must acknowledge before release.
-        timer = threading.Timer(0.25, release.set)
-        timer.start()
-        t0 = time.monotonic()
-        response = await client.post("/v1/images/generations", json={
-            "prompt": "change background", "async": True, "response_format": "b64_json"})
-        elapsed = time.monotonic() - t0
-        timer.join()
-        print(f"async_generation_http={response.status_code} returned_before_completion={elapsed < 0.2}")
-        assert response.status_code == 202 and elapsed < 0.2, "image endpoint still synchronous"
+        # Keep generation blocked until the response arrives: CPU load cannot fake this ordering.
+        try:
+            response = await asyncio.wait_for(client.post("/v1/images/generations", json={
+                "prompt": "change background", "async": True, "response_format": "b64_json"}), timeout=2)
+            assert response.status_code == 202 and not release.is_set(), "image endpoint still synchronous"
+            assert module.store.get_task(response.json()["task_id"])["status"] != "completed"
+            print(f"async_generation_http={response.status_code} returned_before_completion=True")
+        finally:
+            release.set()
         tid = response.json()["task_id"]
 
         async def finish(task_id):

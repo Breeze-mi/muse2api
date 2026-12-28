@@ -366,7 +366,7 @@
   .tile button.thumb:hover .play-icon{transform:scale(1.08);background:rgba(37,99,235,.85);border-color:rgba(147,197,253,.7)}
   .tile button.thumb:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
   dialog.media-dialog{
-    width:min(960px,calc(100% - 32px));max-height:calc(100dvh - 32px);padding:16px 18px;
+    width:min(1240px,calc(100% - 32px));max-height:calc(100dvh - 32px);padding:16px 18px;
     border:1px solid var(--line2);border-radius:var(--radius);background:var(--panel);color:var(--text);
     box-shadow:0 24px 64px rgba(0,0,0,.7)
   }
@@ -375,7 +375,28 @@
   .media-dialog h2{margin:0;flex:1;min-width:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
   .media-dialog button.btn{background:rgba(255,255,255,.04);border:1px solid var(--line2);color:var(--text);padding:6px 12px;font-size:12.5px;box-shadow:none}
   .media-dialog button.btn:hover{background:rgba(255,255,255,.1);border-color:#42567d}
-  .media-dialog video{display:block;width:100%;max-height:75dvh;background:#000;border-radius:8px}
+  .media-preview-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,320px);gap:18px}
+  .media-preview-canvas{min-width:0}
+  #mediaPlayer{position:relative;height:clamp(180px,60dvh,640px);overflow:hidden;background:var(--bg2);border-radius:8px;display:flex;align-items:center;justify-content:center;overscroll-behavior:contain}
+  #mediaPlayer.is-image{touch-action:none;cursor:grab}
+  #mediaPlayer.is-dragging{cursor:grabbing}
+  .media-dialog video{display:block;width:100%;max-height:100%;background:#000}
+  .media-dialog .preview-image{position:absolute;top:0;left:0;max-width:none;max-height:none;transform-origin:0 0;user-select:none;will-change:transform}
+  .media-zoom-controls{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .media-zoom-controls small{color:var(--muted);font-size:11px}
+  #mediaZoomLevel{min-width:44px;text-align:center;font-variant-numeric:tabular-nums;font-size:12px}
+  .media-prompt-panel{min-width:0;max-height:calc(60dvh + 46px);overflow:auto;overscroll-behavior:contain}
+  .media-prompt-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;position:sticky;top:0;background:var(--panel);padding:4px 0;z-index:1}
+  .media-prompt-heading h3{font-size:14px;margin:0}
+  .media-prompt-text{font:13px/1.7 var(--font,system-ui);white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0;padding:12px;background:var(--bg2);border:1px solid var(--line);border-radius:8px;user-select:text}
+  .media-prompt-panel summary{cursor:pointer;font-size:12px;color:var(--muted)}
+  .task-prompt-btn{display:block;width:100%;max-width:280px;background:transparent;color:var(--text);text-align:left;box-shadow:none;padding:4px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .task-prompt-btn:hover{color:var(--accent);background:transparent;transform:none}
+  .result-media-preview{display:block;width:100%;padding:0;margin-top:12px;border:0;background:transparent;box-shadow:none;cursor:zoom-in}
+  .result-media-preview:hover{background:transparent;transform:none}
+  @media(max-width:760px){.media-preview-layout{grid-template-columns:minmax(0,1fr)}#mediaPlayer{height:36dvh}.media-prompt-panel{max-height:32dvh;overflow:auto}.media-dialog header{gap:8px}.media-zoom-controls small{flex-basis:100%;text-align:center}}
+  .media-preview-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+  #mediaPreviewInfo{flex:1;min-width:100px;color:var(--muted);font-size:12px}
   .tile .meta{padding:10px 11px;font-size:11.5px;color:var(--muted)}
   .tile .meta .nm{font-family:ui-monospace,monospace;color:var(--text);font-size:11px;word-break:break-all}
   .tile .meta .ac{display:flex;gap:6px;margin-top:9px;align-items:center}
