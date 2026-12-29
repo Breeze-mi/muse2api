@@ -53,9 +53,23 @@
               <label for="generationQueueTimeout">独立排队时限（秒，0 为不限）</label>
               <input id="generationQueueTimeout" type="number" min="0" max="86400" required value="3600">
             </div>
+            <div>
+              <label for="generationChatTimeout">聊天生成时限（秒）</label>
+              <input id="generationChatTimeout" type="number" min="1" max="86400" required value="300">
+            </div>
+            <div>
+              <label for="generationImageTimeout">图片生成时限（秒）</label>
+              <input id="generationImageTimeout" type="number" min="1" max="86400" required value="240">
+            </div>
+            <div>
+              <label for="generationVideoTimeout">视频生成时限（秒）</label>
+              <input id="generationVideoTimeout" type="number" min="1" max="86400" required value="600" disabled>
+              <label><input id="generationVideoAuto" type="checkbox" checked onchange="document.getElementById('generationVideoTimeout').disabled=this.checked"> 按视频时长自动调整</label>
+            </div>
+            <div class="hint">保存后用于新请求，无需重启。请求显式传入 timeout 时优先使用该值；正在执行的任务保留原时限。</div>
             <div class="hint" id="generationQueueSummary" style="margin:0"></div>
             <div>
-              <button id="generationQueueSave" type="submit">保存排队设置</button>
+              <button id="generationQueueSave" type="submit">保存时限设置</button>
             </div>
           </div>
         </form>

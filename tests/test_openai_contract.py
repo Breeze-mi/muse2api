@@ -1,6 +1,8 @@
 """OpenAI wire-format checks using the actual ASGI application; no live account."""
 import asyncio
+import base64
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from test_chat_vision import app
@@ -111,6 +113,9 @@ class OpenAIContractTests(unittest.IsolatedAsyncioTestCase):
         models = (await self.client.get('/v1/models')).json()
         self.assertEqual(models['object'], 'list')
         self.assertTrue(all(isinstance(m['created'], int) for m in models['data']))
+        for advertised in models['data']:
+            detail=(await self.client.get('/v1/models/'+advertised['id'])).json()
+            self.assertEqual(detail['id'],advertised['id'],'Model details must match the advertised ID, including versioned Muse models')
         tasks = [app.store.create_task('video','video') for _ in range(3)]
         first = (await self.client.get('/v1/videos?limit=1&order=asc')).json()
         self.assertEqual(len(first['data']), 1)
@@ -132,6 +137,75 @@ class OpenAIContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 500)
         self.assertEqual(response.json()['error']['code'], 'internal_error')
         self.assertNotIn('private implementation detail', response.body.decode())
+
+    async def test_media_urls_are_absolute_without_public_base_and_consistent(self):
+        result={'filename':'fixture.png','kind':'image','size':12}
+        with patch.object(app.CFG,'public_base',''), patch.object(app,'_run_generation',return_value=(result,'offline')):
+            response=await self.client.post('/v1/images/generations',json={'prompt':'image'},headers={'host':'canvas.example:18610'})
+        self.assertEqual(response.json()['data'][0]['url'],'http://canvas.example:18610/v1/media/fixture.png')
+        task=app.store.create_task('video','video')
+        original={'filename':'fixture.mp4','bytes':42,'url':'/v1/media/fixture.mp4','kind':'video'}
+        app.store.update_task(task['id'],status='completed',result=original,url=original['url'],video={'url':original['url']})
+        with patch.object(app.CFG,'public_base',''):
+            response=await self.client.get('/v1/videos/'+task['id'],headers={'host':'canvas.example:18610'})
+        data=response.json()
+        expected='http://canvas.example:18610/v1/media/fixture.mp4'
+        self.assertEqual(data['url'],expected)
+        self.assertEqual(data['video']['url'],expected)
+        self.assertEqual(data['result']['url'],expected)
+        self.assertEqual(app.store.get_task(task['id'])['result']['url'],original['url'],'Reading must not rewrite persisted tasks')
+        with patch.object(app.CFG,'public_base','https://api.example/muse'):
+            response=await self.client.get('/v1/videos/'+task['id'],headers={'host':'internal:18610'})
+        self.assertEqual(response.json()['url'],'https://api.example/muse/v1/media/fixture.mp4')
+
+    async def test_chat_stream_error_shape_terminates_without_success_finish(self):
+        def partial(*args,**kwargs):
+            yield 'received'
+            raise app.MuseGenerationError('upstream interrupted')
+        with patch.object(app,'safe_chat_stream',side_effect=partial):
+            response=await self.client.post('/v1/chat/completions',json={'messages':[{'role':'user','content':'hello'}],'stream':True})
+        stream=events(response.body)
+        self.assertEqual(set(stream[-1]['error']),{'message','type','param','code'})
+        self.assertEqual(stream[-1]['error']['code'],'502')
+        self.assertTrue(response.body.rstrip().endswith(b'data: [DONE]'))
+        self.assertFalse(any(c.get('finish_reason')=='stop' for e in stream for c in e.get('choices',[])))
+        self.assertEqual(''.join(c.get('delta',{}).get('content','') for e in stream for c in e.get('choices',[])),'received')
+
+    async def test_chat_stream_usage_chunk_matches_third_party_parsers(self):
+        response=await self.client.post('/v1/chat/completions',json={'messages':[{'role':'user','content':'hello'}],
+            'stream':True,'stream_options':{'include_usage':True},'tools':[{'type':'function','function':{'name':'ignored'}}],
+            'tool_choice':'required','seed':42,'presence_penalty':0,'frequency_penalty':0})
+        stream=events(response.body)
+        self.assertTrue(all(e['usage'] is None for e in stream[:-1]))
+        self.assertEqual(stream[-1]['choices'],[])
+        self.assertIsInstance(stream[-1]['usage'],dict)
+        self.assertEqual(stream[-2]['choices'][0]['finish_reason'],'stop')
+
+    async def test_stream_heartbeat_is_not_output_text_or_an_event(self):
+        for path,payload in [('/v1/chat/completions',{'messages':[{'role':'user','content':'hello'}],'stream':True}),
+                             ('/v1/responses',{'input':'hello','stream':True})]:
+            with patch.object(app,'safe_chat_stream',return_value=iter([None,'Hello world'])):
+                response=await self.client.post(path,json=payload)
+            self.assertIn(b': keep-alive\n\n',response.body)
+            stream=events(response.body)
+            if path.endswith('completions'):
+                text=''.join(c.get('delta',{}).get('content','') for e in stream for c in e.get('choices',[]))
+            else:
+                text=stream[-1]['response']['output'][0]['content'][0]['text']
+            self.assertEqual(text,'Hello world')
+
+    async def test_media_head_supports_third_party_preflight(self):
+        raw=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=')
+        Path(app.CFG.media_dir,'head-fixture.png').write_bytes(raw)
+        response=await self.client.request('HEAD','/v1/media/head-fixture.png')
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.body,b'')
+        response=await self.client.get('/v1/media/head-fixture.png')
+        self.assertEqual(response.body,raw)
+        self.assertTrue(app.media_url('preview #1.png').endswith('/preview%20%231.png'))
+        response=await self.client.request('HEAD','/v1/media/missing.png')
+        self.assertEqual(response.status_code,404)
+        self.assertIn('head',app.app.openapi()['paths']['/v1/media/{name}/thumbnail'])
 
 
 if __name__ == '__main__': unittest.main(verbosity=2)

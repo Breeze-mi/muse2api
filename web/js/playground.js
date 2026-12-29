@@ -192,22 +192,47 @@ function mediaThreadLink(task){
   return `<p><a href="https://muse.ai/thread/${encodeURIComponent(task.thread_id)}" target="_blank" rel="noopener noreferrer">打开生成所在旁聊</a></p>`;
 }
 async function pollMediaTask(path, task, box, t0, scope){
-  const deadline = Date.now() + 30 * 60 * 1000;
+  const taskId = task.id;
+  if (typeof taskId !== 'string' || !taskId) throw new Error('服务没有返回有效任务编号，请查看任务记录');
+  function checkScope(){
+    if (KEY !== scope) {
+      const error = new Error('登录信息已变更，请在任务记录查看结果，勿重复提交');
+      error.monitorOnly = true;
+      throw error;
+    }
+  }
+  checkScope();
+  const queueBudget = Number(task.queue_timeout), executionBudget = Number(task.generation_timeout);
+  const hasBudget = task.queue_timeout != null && Number.isFinite(queueBudget) && queueBudget >= 0 && Number.isFinite(executionBudget) && executionBudget > 0;
+  const deadline = hasBudget ? (queueBudget === 0 ? Infinity : t0 + (queueBudget + executionBudget + 300) * 1000) : Date.now() + 30 * 60 * 1000;
   let failures = 0;
   while (!['completed', 'succeeded'].includes(task.status)) {
     if (task.status === 'failed') throw new Error(task.error?.message || task.error || '生成失败');
     if (Date.now() >= deadline) {
-      const error = new Error('等待超过 30 分钟，请在任务记录查看结果，勿重复提交');
+      const error = new Error('监测时间已到，请在任务记录查看结果，勿重复提交');
       error.monitorOnly = true;
       throw error;
     }
-    box.textContent = `任务 ${task.id} · ${task.status} · 已等待 ${Math.floor((Date.now()-t0)/1000)} 秒`;
+    const pending = ['processing','in_progress','running'].includes(task.status);
+    const english = typeof LANG !== 'undefined' && LANG === 'en';
+    const statusLabel = english ? (pending ? 'Generating; waiting for media' : 'Queued') : (pending ? '正在生成，等待媒体文件' : '排队等待');
+    const elapsed = Math.floor((Date.now()-t0)/1000);
+    box.textContent = english ? `Task ${task.id} · ${statusLabel} · ${elapsed}s. This may take several minutes. Polling continues; do not submit again.`
+      : `任务 ${task.id} · ${statusLabel} · 已等待 ${elapsed} 秒。生成可能需要数分钟，页面会继续查询，无需再次提交。`;
     await new Promise(resolve => setTimeout(resolve, 3000));
     try {
-      if (KEY !== scope) throw new Error('登录信息已变更，请在任务记录查看结果，勿重复提交');
-      task = await api(path + encodeURIComponent(task.id));
+      checkScope();
+      const next = await api(path + encodeURIComponent(taskId));
+      checkScope();
+      if (next.id !== taskId) {
+        const error = new Error('服务返回了其他任务的结果，请在任务记录核对；本次监测已停止');
+        error.monitorOnly = true;
+        throw error;
+      }
+      task = next;
       failures = 0;
     } catch (e) {
+      if (e.monitorOnly) throw e;
       if (KEY !== scope || ++failures >= 6) {
         const error = new Error(KEY !== scope ? e.message : '状态查询暂时失败，请在任务记录查看结果，勿重复提交');
         error.monitorOnly = true;
@@ -216,6 +241,10 @@ async function pollMediaTask(path, task, box, t0, scope){
     }
   }
   return task;
+}
+function submittedMediaInfo(task, prompt){
+  const excerpt = prompt.length > 120 ? prompt.slice(0,120) + '…' : prompt;
+  return `<p class="hint">本次提交：${esc(excerpt)}</p><p class="mono hint">任务 ${esc(task.id)}</p>`;
 }
 function bindGenerationPreview(box, task, prompt, kind, url, bytes){
   const media = {...task, prompt:task.prompt || prompt, kind, url, bytes,
@@ -227,25 +256,29 @@ function bindGenerationPreview(box, task, prompt, kind, url, bytes){
 
 async function runImage(){
   const btn = $('imgBtn'), box = $('imgRes');
+  if (btn.disabled) return;
   const prompt = $('imgPrompt').value.trim();
   if (!prompt) return toast('请输入提示词', 'warn');
-  const scope = KEY, t0 = Date.now();
+  const scope = KEY, t0 = Date.now(), size = $('imgSize').value;
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…';
   box.className = 'result show';
+  box.onclick = null;
   if ($('imgEmpty')) $('imgEmpty').hidden = true;
   box.innerHTML = '<span class="spin"></span>正在提交图片任务，生成期间会持续查询状态…';
   try{
-    const options = await mediaThreadOptions('imgThread', scope);
-    const references = await imageReferenceOptions();
+    const [options, references] = await Promise.all([mediaThreadOptions('imgThread', scope), imageReferenceOptions()]);
     if (KEY !== scope) throw new Error('登录信息已变更，请重新提交');
     let r = await api('/v1/images/tasks', {method:'POST',
-      body: JSON.stringify({prompt, size: $('imgSize').value, timeout:600, ...options, ...references})});
+      body: JSON.stringify({prompt, size, ...options, ...references})});
     r = await pollMediaTask('/v1/images/tasks/', r, box, t0, scope);
+    const it = r.data?.[0];
+    if (!it?.url) throw new Error('任务已结束但没有返回图片地址，请查看任务记录');
+    if (typeof r.prompt === 'string' && r.prompt !== prompt) throw new Error('任务中的提示词与本次提交不一致，请在任务记录核对');
     await rememberMediaThread(r, scope);
-    const it = r.data[0];
+    if (KEY !== scope) throw new Error('登录信息已变更，请在任务记录查看结果');
     box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
       <span class="mono" style="color:var(--muted);margin-left:10px">${((Date.now()-t0)/1000).toFixed(1)}s · ${fmtBytes(it.bytes)}</span>
-      ${mediaThreadLink(r)}<button type="button" class="result-media-preview" data-generated-preview title="预览图片与完整提示词"><img src="${esc(it.url)}" alt="生成的图片，点击预览与查看提示词"></button>
+      ${submittedMediaInfo(r,prompt)}${mediaThreadLink(r)}<button type="button" class="result-media-preview" data-generated-preview title="预览图片与完整提示词"><img src="${esc(it.url)}" alt="生成的图片，点击预览与查看提示词"></button>
       <button type="button" class="ghost mini" data-generated-preview>查看完整提示词</button>
       <details class="api-preview"><summary>查看响应数据</summary><pre class="out">${esc(JSON.stringify(r, null, 2))}</pre></details>`;
     bindGenerationPreview(box,r,prompt,'image',it.url,it.bytes);
@@ -256,27 +289,39 @@ async function runImage(){
 }
 async function runVideo(){
   const btn = $('vidBtn'), box = $('vidRes');
+  if (btn.disabled) return;
   const prompt = $('vidPrompt').value.trim();
   if (!prompt) return toast('请输入提示词', 'warn');
   const scope = KEY, t0 = Date.now();
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…';
   box.className = 'result show';
+  box.onclick = null;
   if ($('vidEmpty')) $('vidEmpty').hidden = true;
   box.innerHTML = '<span class="spin"></span>正在创建视频任务…';
   try{
-    const options = await mediaThreadOptions('vidThread', scope);
-    if (KEY !== scope) throw new Error('登录信息已变更，请重新提交');
     const seconds = Number($('vidDur').value);
     if (!Number.isInteger(seconds) || seconds < 4 || seconds > 30) throw new Error('视频时长需为 4–30 秒的整数');
-    const request = videoRequestBody({prompt, seconds:String(seconds), size: $('vidSize').value, ...options});
+    const request = videoRequestBody({prompt, seconds:String(seconds), size: $('vidSize').value});
+    const options = await mediaThreadOptions('vidThread', scope);
+    if (KEY !== scope) throw new Error('登录信息已变更，请重新提交');
+    if (request.body instanceof FormData) {
+      for (const [key,value] of Object.entries(options)) request.body.append(key,String(value));
+    } else request.body = JSON.stringify({...JSON.parse(request.body),...options});
+    if ($('vidRequestPreview')) {
+      const preview = JSON.parse($('vidRequestPreview').textContent);
+      $('vidRequestPreview').textContent = JSON.stringify({...preview,...options},null,2);
+    }
     let task = await api(request.path, {method:'POST', body:request.body});
     task = await pollMediaTask('/v1/videos/', task, box, t0, scope);
-    await rememberMediaThread(task, scope);
     const vurl = task.result?.url || task.url || '';
     const vbytes = task.result?.bytes || 0;
+    if (!vurl) throw new Error('任务已结束但没有返回视频地址，请查看任务记录');
+    if (typeof task.prompt === 'string' && task.prompt !== prompt) throw new Error('任务中的提示词与本次提交不一致，请在任务记录核对');
+    await rememberMediaThread(task, scope);
+    if (KEY !== scope) throw new Error('登录信息已变更，请在任务记录查看结果');
     box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
       <span class="mono" style="color:var(--muted);margin-left:10px">${((Date.now()-t0)/1000).toFixed(1)}s · ${fmtBytes(vbytes)}</span>
-      ${mediaThreadLink(task)}<video src="${esc(vurl)}" controls playsinline></video>
+      ${submittedMediaInfo(task,prompt)}${mediaThreadLink(task)}<video src="${esc(vurl)}" controls playsinline></video>
       <button type="button" class="ghost mini" data-generated-preview>预览视频与完整提示词</button>
       <details class="api-preview"><summary>查看响应数据</summary><pre class="out">${esc(JSON.stringify(task, null, 2))}</pre></details>`;
     bindGenerationPreview(box,task,prompt,'video',vurl,vbytes);

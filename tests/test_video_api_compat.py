@@ -55,6 +55,10 @@ async def check(home):
         assert isinstance(result.json()["seconds"], str)
         assert "x" in result.json()["size"]
         assert "model" in result.json() and result.json()["error"] is None
+        request_fields=params.get('json') or params.get('data') or {}
+        expected_seconds=str(request_fields.get('seconds') or request_fields.get('duration') or '6')
+        assert result.json()['seconds']==expected_seconds, 'Initial task response must preserve requested duration'
+        assert result.json()['generation_timeout']>0 and result.json()['queue_timeout']>=0
         tid = result.json()["id"]
         for _ in range(200):
             response = await client.get("/v1/videos/" + tid)

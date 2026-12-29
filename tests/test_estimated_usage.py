@@ -107,7 +107,7 @@ class EstimatedUsageTests(unittest.TestCase):
         self.assertEqual(streaming.headers.get("x-muse2api-usage"), "estimated")
         chunks = asyncio.run(drain(streaming))
         usage = [json.loads(c[6:])["usage"] for c in chunks
-                 if c.startswith("data: {") and '"usage"' in c]
+                 if c.startswith("data: {") and '"usage"' in c and json.loads(c[6:])["usage"] is not None]
         self.assertEqual(len(usage), 1)
         self.assertEqual(usage[0]["completion_tokens"], app.estimate_tokens("".join(REPLY)))
         self.assertTrue(chunks[-1].startswith("data: [DONE]"))
@@ -116,7 +116,7 @@ class EstimatedUsageTests(unittest.TestCase):
         streaming, _ = self.chat(stream=True)
         self.assertNotIn("x-muse2api-usage", streaming.headers)
         chunks = asyncio.run(drain(streaming))
-        usage = [json.loads(c[6:])["usage"] for c in chunks if c.startswith("data: {") and '"usage"' in c]
+        usage = [json.loads(c[6:])["usage"] for c in chunks if c.startswith("data: {") and '"usage"' in c and json.loads(c[6:])["usage"] is not None]
         self.assertEqual(usage, [{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}])
 
     def test_http_round_trip_sets_header(self):

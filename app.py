@@ -24,6 +24,7 @@ OpenAI 兼容:
 from __future__ import annotations
 
 from typing import Any, Literal
+from urllib.parse import quote
 
 import asyncio
 import copy
@@ -61,6 +62,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
 from engine import MuseDeliveryError, MuseProxyError, MuseQuotaExhaustedError, MuseServiceBusyError, MuseSessionUnavailable
 import shutil
 from store import (
+    TaskRunningError,
     EPHEMERAL_AUTH_COOKIES,
     Store,
     account_expiry,
@@ -135,6 +137,116 @@ if not log.handlers:
 CFG.ensure_dirs()
 app = FastAPI(title="muse2api", version="1.6.12")
 
+
+class RequestTraceMiddleware:
+    """Tag requests without consuming their bodies or buffering SSE responses."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        raw = next((value for key, value in scope.get("headers", []) if key.lower() == b"x-request-id"), b"")
+        try:
+            incoming = raw.decode("ascii")
+        except UnicodeDecodeError:
+            incoming = ""
+        request_id = incoming if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", incoming) else uuid.uuid4().hex
+        scope.setdefault("state", {})["request_id"] = request_id
+        method = scope.get("method", "")
+        path = scope.get("path", "").replace("\r", "\\r").replace("\n", "\\n")
+        started = time.monotonic()
+        status = None
+        log.info("HTTP request_id=%s %s %s started", request_id, method, path)
+
+        async def traced_send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                message = {**message, "headers": [
+                    (key, value) for key, value in message.get("headers", []) if key.lower() != b"x-request-id"
+                ] + [(b"x-request-id", request_id.encode("ascii"))]}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, traced_send)
+        except Exception:
+            if status is None:
+                status = 500
+            raise
+        finally:
+            log.info("HTTP request_id=%s %s %s status=%s elapsed=%.2fs", request_id, method,
+                     path, status if status is not None else "disconnected", time.monotonic()-started)
+
+
+def _normalize_json_encoding(body: bytes) -> tuple[bytes, str | None]:
+    """Keep valid standard JSON unchanged; accept strictly decodable Windows Chinese JSON."""
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            json.loads(body)  # Preserve standard UTF-16/32 JSON, including BOMs.
+            return body, None
+        except (UnicodeError, ValueError, RecursionError):
+            pass
+        try:
+            text = body.decode("gb18030")
+            json.loads(text)
+        except (UnicodeError, ValueError, RecursionError):
+            return body, None
+        return text.encode("utf-8"), "gb18030"
+    return body, None
+
+
+class JSONRequestEncodingMiddleware:
+    """Normalize only JSON input; relay multipart bodies and SSE output unchanged."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        headers = dict(scope.get("headers", []))
+        mime = headers.get(b"content-type", b"").split(b";", 1)[0].strip().lower()
+        if (scope["type"] != "http" or not scope.get("path", "").startswith("/v1/")
+                or scope.get("method") not in ("POST", "PUT", "PATCH")
+                or (mime and mime != b"application/json" and not mime.endswith(b"+json"))
+                or headers.get(b"content-encoding", b"identity").lower() != b"identity"):
+            return await self.app(scope, receive, send)
+        messages, chunks = [], []
+        encoding = None
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] != "http.request":
+                break  # Replay a disconnect; incomplete input never starts generation.
+            chunks.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                body, encoding = _normalize_json_encoding(b"".join(chunks))
+                if encoding:
+                    scope = {**scope, "headers": [
+                        (k, v) for k, v in scope.get("headers", [])
+                        if k.lower() not in (b"content-length", b"content-type", b"transfer-encoding")
+                    ] + [(b"content-length", str(len(body)).encode("ascii")),
+                         (b"content-type", (mime or b"application/json") + b"; charset=utf-8")]}
+                    scope.setdefault("state", {})["request_encoding"] = encoding
+                    messages = [{"type": "http.request", "body": body, "more_body": False}]
+                    log.info("JSON request_id=%s normalized encoding=%s", scope.get("state", {}).get("request_id", ""), encoding)
+                break
+        replay = collections.deque(messages)
+        messages.clear()
+        chunks.clear()
+        body = None  # Do not retain a duplicate large reference-image JSON buffer.
+
+        async def replay_receive():
+            return replay.popleft() if replay else await receive()
+
+        async def encoding_send(message):
+            if encoding and message["type"] == "http.response.start":
+                message = {**message, "headers": message.get("headers", []) + [
+                    (b"x-muse2api-request-encoding", encoding.encode("ascii"))]}
+            await send(message)
+
+        await self.app(scope, replay_receive, encoding_send)
+
 # Cookie 助手脚本从 muse.ai 页面发起导入请求，需要放行该来源；
 # 浏览器扩展从 chrome-extension:// 发起，也一并放行。
 #
@@ -146,10 +258,12 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
 app.add_middleware(CORSMiddleware,
                    allow_origins=["*"],
-                   allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                   allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    allow_headers=["*"],
                    expose_headers=["*"],
                    max_age=600)
+app.add_middleware(JSONRequestEncodingMiddleware)
+app.add_middleware(RequestTraceMiddleware)
 
 store = Store(CFG)
 engine = MuseEngine(CFG)
@@ -202,6 +316,7 @@ class AccountPoolManager:
     def __init__(self, store_instance):
         self.store = store_instance
         self.busy_accounts: set[str] = set()
+        self.lease_info: dict[str, dict] = {}
         self.cond = threading.Condition()
 
     def acquire(self, account_id: str | None = None, preferred_id: str | None = None,
@@ -225,6 +340,7 @@ class AccountPoolManager:
                         raise MuseQuotaExhaustedError("指定账号的视频处于冷却中，请稍后再试")
                     if account_id not in self.busy_accounts:
                         self.busy_accounts.add(account_id)
+                        self.lease_info[account_id] = {"kind": kind or "chat", "started_at": time.time()}
                         return acc
                 else:
                     excl = self.busy_accounts | extra
@@ -243,6 +359,7 @@ class AccountPoolManager:
                     acc = self.store.pick_account(**pick_kw)
                     if acc:
                         self.busy_accounts.add(acc["id"])
+                        self.lease_info[acc["id"]] = {"kind": kind or "chat", "started_at": time.time()}
                         return acc
 
                 live = [a for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")]
@@ -278,6 +395,7 @@ class AccountPoolManager:
             return
         with self.cond:
             self.busy_accounts.discard(account_id)
+            self.lease_info.pop(account_id, None)
             self.cond.notify_all()
 
 
@@ -320,6 +438,7 @@ def _account_operation(aid: str):
         if aid in ACCOUNT_POOL.busy_accounts:
             raise HTTPException(409, "账号正在执行任务或检测，请稍后再试")
         ACCOUNT_POOL.busy_accounts.add(aid)
+        ACCOUNT_POOL.lease_info[aid] = {"kind": "maintenance", "started_at": time.time()}
         account = copy.deepcopy(account)
     try:
         _bind_account_proxy(account)
@@ -353,11 +472,19 @@ def _err_type(status: int) -> str:
 @app.exception_handler(StarletteHTTPException)
 async def _http_exc(request: Request, exc: HTTPException):
     if request.url.path.startswith("/v1/"):
+        message = str(exc.detail)
+        code = str(exc.status_code)
+        if exc.status_code == 400 and isinstance(exc.__cause__, UnicodeDecodeError):
+            message = ("JSON 请求体无法按 UTF-8 或 GBK/GB18030 解析，可能编码未知或内容已损坏。Windows/Git Bash 可用 "
+                       "--data-binary @request.json 发送 UTF-8 文件，或将中文写成 Unicode 转义。")
+            code = "invalid_json_encoding"
+        elif exc.status_code == 400 and message == "There was an error parsing the body":
+            message = "请求体解析失败，请检查 JSON/表单格式与 Content-Type。JSON 请使用 UTF-8 编码。"
         return JSONResponse(
             status_code=exc.status_code,
-            content={"error": {"message": str(exc.detail),
+            content={"error": {"message": message,
                                "type": _err_type(exc.status_code),
-                               "param": None, "code": str(exc.status_code)}},
+                               "param": None, "code": code}},
             headers=getattr(exc, "headers", None))
     return JSONResponse(status_code=exc.status_code,
                         content={"detail": exc.detail},
@@ -381,10 +508,11 @@ async def _validation_exc(request: Request, exc: RequestValidationError):
 async def _unhandled_exc(request: Request, exc: Exception):
     log.error("Unhandled request error at %s: %s", request.url.path, type(exc).__name__)
     if request.url.path.startswith("/v1/"):
-        return JSONResponse(status_code=500, content={"error": {
+        return JSONResponse(status_code=500, headers={"X-Request-ID": getattr(request.state, "request_id", uuid.uuid4().hex)}, content={"error": {
             "message": "内部错误，请检查服务日志", "type": "server_error",
             "param": None, "code": "internal_error"}})
-    return JSONResponse(status_code=500, content={"detail": "内部错误，请检查服务日志"})
+    return JSONResponse(status_code=500, headers={"X-Request-ID": getattr(request.state, "request_id", uuid.uuid4().hex)},
+                        content={"detail": "内部错误，请检查服务日志"})
 
 MODELS = [
     {"id": "muse-spark", "object": "model", "owned_by": "muse",
@@ -522,7 +650,7 @@ def _renew_and_persist(acc_id: str, wake_vm: bool = True, force: bool = False) -
 
 def safe_chat_stream(cookies: dict, prompt: str, expires: dict | None,
                      timeout: int, account_id: str | None,
-                     reference_images: list[str] | None = None):
+                     reference_images: list[str] | None = None, heartbeat_interval: float = 0):
     """Acquire a generation slot before the account lease; release both after cleanup."""
     import queue
     q = queue.Queue(maxsize=100)
@@ -546,8 +674,26 @@ def safe_chat_stream(cookies: dict, prompt: str, expires: dict | None,
         last_exc = None
         leased_id = None
         slot_acquired = False
+        queue_budget = QUEUE_POLICY.settings()["queue_timeout"]
+        queued = 0.0
+        deadline = None
+
+        def lease(**kwargs):
+            nonlocal queued, deadline
+            remaining = max(.001, queue_budget - queued) if queue_budget else None
+            started = time.monotonic()
+            try:
+                return ACCOUNT_POOL.acquire(timeout=remaining, **kwargs)
+            finally:
+                waited = time.monotonic() - started
+                queued += waited
+                if deadline is not None:
+                    deadline += waited
+
         try:
-            slot_acquired = GEN_LOCK.acquire(timeout=timeout)
+            queue_started = time.monotonic()
+            slot_acquired = GEN_LOCK.acquire(timeout=queue_budget or None)
+            queued += time.monotonic() - queue_started
             if not slot_acquired:
                 emit("error", MuseGenerationError("等待对话并发槽位超时"))
                 return
@@ -559,7 +705,7 @@ def safe_chat_stream(cookies: dict, prompt: str, expires: dict | None,
                         ACCOUNT_POOL.release(leased_id)
                         leased_id = None
                     try:
-                        alt = ACCOUNT_POOL.acquire(rotate=True, force_rotate=True, timeout=timeout)
+                        alt = lease(rotate=True, force_rotate=True)
                     except Exception:
                         break
                     if not alt or alt["id"] == cur_id:
@@ -572,9 +718,11 @@ def safe_chat_stream(cookies: dict, prompt: str, expires: dict | None,
                     cur_exp = alt.get("cookies_exp")
                     log.info("【对话自动切号】切换到备用账号 %s (%s) 重试...", alt.get("label"), cur_id)
                 elif cur_id:
-                    ACCOUNT_POOL.acquire(account_id=cur_id, timeout=timeout)
+                    lease(account_id=cur_id)
                     leased_id = cur_id
 
+                if deadline is None:
+                    deadline = time.monotonic() + timeout
                 yielded = False
                 try:
                     if cur_id:
@@ -586,8 +734,11 @@ def safe_chat_stream(cookies: dict, prompt: str, expires: dict | None,
                     if stop_event.is_set():
                         return
                     engine.start()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise MuseGenerationError("对话生成时限已到（不含排队时间）")
                     for chunk in engine.chat_stream(
-                        cur_cookies, prompt, cur_exp, timeout,
+                        cur_cookies, prompt, cur_exp, remaining,
                         account_id=cur_id, stop_event=stop_event,
                         reference_images=reference_images
                     ):
@@ -638,7 +789,11 @@ def safe_chat_stream(cookies: dict, prompt: str, expires: dict | None,
 
     try:
         while True:
-            kind, val = q.get()
+            try:
+                kind, val = q.get(timeout=heartbeat_interval if heartbeat_interval > 0 else None)
+            except queue.Empty:
+                yield None  # The SSE caller sends a comment, never an output token.
+                continue
             if kind == "data":
                 yield val
             elif kind == "error":
@@ -691,7 +846,7 @@ class ImageRequest(MediaThreadRequest):
     size: str | None = None
     aspect_ratio: str | None = None
     response_format: Literal["url", "b64_json"] = "url"
-    timeout: int | None = Field(default=None, ge=1, le=600)
+    timeout: int | None = Field(default=None, ge=1, le=86400)
     extra: str | None = None
     image: Any = None
     images: list | None = None
@@ -727,7 +882,7 @@ class VideoRequest(MediaThreadRequest):
     size: str | None = None
     aspect_ratio: str | None = None
     resolution: str | None = None
-    timeout: int | None = None
+    timeout: int | None = Field(default=None, ge=1, le=86400)
     extra: str | None = None
     image: Any = None
     images: list | None = None
@@ -775,7 +930,7 @@ class ChatRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1, description="兼容接收，无法强制网页端 token 上限")
     max_completion_tokens: int | None = Field(default=None, ge=1, description="兼容接收，无法强制网页端 token 上限")
     n: int = Field(default=1, description="兼容接收，当前实际返回一个对话选项")
-    timeout: int | None = None
+    timeout: int | None = Field(default=None, ge=1, le=86400)
     prompt: str | None = None       # 兼容把 prompt 直接放顶层的客户端
     # 下面这些声明出来只是为了「能读到」，muse.ai 端不做对应处理
     tools: list | None = None
@@ -791,7 +946,7 @@ class ResponsesRequest(BaseModel):
     instructions: str | None = None
     stream: bool = False
     max_output_tokens: int | None = Field(default=None, ge=1)
-    timeout: int | None = None
+    timeout: int | None = Field(default=None, ge=1, le=86400)
     tools: list | None = None
     store: bool | None = None
     metadata: dict[str, str] | None = None
@@ -1193,6 +1348,18 @@ def default_video_timeout(duration: int | None, configured_timeout: int | None =
     return max(tier, base) if base > 420 else tier
 
 
+def generation_timeout(kind: str, requested: int | None = None, duration=None) -> int:
+    """Explicit request > saved panel override > environment/automatic default."""
+    if requested is not None:
+        return int(requested)
+    configured = QUEUE_POLICY.settings().get(kind + "_timeout")
+    if configured is not None:
+        return int(configured)
+    if kind == "video":
+        return default_video_timeout(duration, CFG.video_timeout)
+    return int(getattr(CFG, kind + "_timeout"))
+
+
 def video_mode_instruction(mode: str | None, kinds: list[str]) -> str:
     """有参考视频时说明它的用途。官方指南：编辑要写明 Edit @Video1, do not continue it，否则常被当成续拍。"""
     if "video" not in kinds:
@@ -1345,15 +1512,17 @@ def _media_path(name: str) -> str:
     return path
 
 
-def media_url(name: str) -> str:
+def media_url(name: str, request: Request = None) -> str:
     """媒体地址。
 
     配了 public_base 就返回**绝对 URL** —— OpenAI 兼容客户端（以及各类智能体
     平台）拿到 data[].url 后一般会直接渲染或下载，相对路径会被解析到客户端
-    自己的域名上，导致 404。public_base 为空时退回相对路径。
+    自己的域名上，导致 404。未配置时 API 响应使用当前请求地址；后台存储仍可用相对路径。
     """
     base = _public_base()
-    return f"{base}/v1/media/{name}" if base else f"/v1/media/{name}"
+    if not base and request is not None and getattr(request, "base_url", None):
+        base = str(request.base_url).rstrip("/")
+    return f"{base}/v1/media/{quote(name, safe='')}" if base else f"/v1/media/{quote(name, safe='')}"
 
 
 # ------------------------- cookie 解析 -------------------------
@@ -1831,6 +2000,9 @@ def models(_=Depends(auth)):
 
 @app.get("/v1/models/{model_id}")
 def get_model(model_id: str, _=Depends(auth)):
+    for model in MODELS:
+        if model["id"] == model_id:
+            return {"created": 0, **model}
     resolved = resolve_model(model_id, "muse-spark")
     for model in MODELS:
         if model["id"] == resolved:
@@ -1851,8 +2023,8 @@ def _remember_media_prompt(req, prompt: str, res: dict, task_id: str | None = No
         log.warning("【媒体提示词】保存失败：%s", res.get("filename"), exc_info=True)
 
 
-def _image_response(req: ImageRequest, res: dict) -> dict:
-    item = {"revised_prompt": req.prompt, "url": media_url(res["filename"]),
+def _image_response(req: ImageRequest, res: dict, request: Request = None) -> dict:
+    item = {"revised_prompt": req.prompt, "url": media_url(res["filename"], request),
             "size": req.size or "auto", "kind": res["kind"], "bytes": res["size"]}
     if req.response_format == "b64_json":
         fpath = res.get("path") or os.path.join(CFG.media_dir, res["filename"])
@@ -1895,6 +2067,8 @@ def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
                  idempotency_key: str | None = None):
     """Opt-in polling avoids reverse-proxy timeouts; no generation is repeated by polling."""
     thread_options = _generation_thread_options(req)
+    execution_timeout = generation_timeout("image", req.timeout)
+    queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
     if idempotency_key and len(idempotency_key) > 256:
         raise HTTPException(400, "Idempotency-Key too long")
     key_hash = hashlib.sha256(idempotency_key.encode()).hexdigest() if idempotency_key else None
@@ -1912,6 +2086,8 @@ def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
                         "id": existing["id"], "task_id": existing["id"],
                         "object": "image.task", "status": existing["status"],
                         "progress": existing.get("progress", 0),
+                        "generation_timeout": existing.get("generation_timeout", execution_timeout),
+                        "queue_timeout": existing.get("queue_timeout", queue_timeout),
                         "created_at": existing["created_at"]})
         # ponytail: one Chromium worker; cap admission instead of adding a broker.
         if sum(t.get("kind") == "image" and t.get("status") in ("queued", "processing")
@@ -1920,6 +2096,7 @@ def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
         task = store.create_task("image", req.prompt)
         tid = task["id"]
         store.update_task(tid, api_prompt=prompt, size=req.size, model=req.model,
+                          generation_timeout=execution_timeout, queue_timeout=queue_timeout,
                           response_format=req.response_format, progress=0, queue_elapsed=0.0,
                           image_request_key=key_hash, image_request_hash=request_hash)
 
@@ -1930,7 +2107,7 @@ def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
             store.update_task(tid, progress=5)
         try:
             res, acc_id = _run_generation(
-                prompt, "image", req.timeout or CFG.image_timeout,
+                prompt, "image", execution_timeout,
                 reference_images=reference_images,
                 on_progress=lambda p: store.update_task(tid, progress=p),
                 on_acquired=_on_acquired, on_account=timing.account,
@@ -1951,6 +2128,7 @@ def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
     threading.Thread(target=worker, daemon=True).start()
     return JSONResponse(status_code=202, content={
         "id": tid, "task_id": tid, "object": "image.task", "status": "queued",
+        "generation_timeout": execution_timeout, "queue_timeout": queue_timeout,
         "progress": 0, "created_at": task["created_at"]})
 
 
@@ -1962,7 +2140,7 @@ def create_image_task(req: ImageRequest,
 
 
 @app.get("/v1/images/tasks/{task_id}")
-def get_image_task(task_id: str, _=Depends(auth)):
+def get_image_task(task_id: str, request: Request = None, _=Depends(auth)):
     task = store.get_task(task_id)
     if not task or task.get("kind") != "image":
         raise HTTPException(404, "image task 不存在")
@@ -1970,18 +2148,20 @@ def get_image_task(task_id: str, _=Depends(auth)):
     if out.get("status") == "completed":
         req = ImageRequest(prompt=out["prompt"], size=out.get("size"),
                            response_format=out.get("response_format") or "url")
-        out.update(_image_response(req, out["result"]))
+        out.update(_image_response(req, out["result"], request))
+        url = media_url(out["result"]["filename"], request)
+        out.update(url=url, result={**out["result"], "url": url})
     return out
 
 
 @app.post("/v1/images/generations")
-async def images_generations(req: ImageRequest, _=Depends(auth)):
+async def images_generations(req: ImageRequest, request: Request = None, _=Depends(auth)):
     thread_options = _generation_thread_options(req)
     ref_images = await asyncio.to_thread(
         _prepare_reference_images, _image_references(req))
 
     prompt = build_image_prompt(req, _reference_kinds(ref_images))
-    timeout = req.timeout or CFG.image_timeout
+    timeout = generation_timeout("image", req.timeout)
     if req.async_:
         return _queue_image(req, prompt, ref_images)
     try:
@@ -1993,7 +2173,7 @@ async def images_generations(req: ImageRequest, _=Depends(auth)):
     except MuseGenerationError as exc:
         raise HTTPException(502, str(exc)) from exc
     _remember_media_prompt(req, prompt, res)
-    return {**_image_response(req, res), "account": _acc}
+    return {**_image_response(req, res, request), "account": _acc}
 
 
 @app.post("/v1/images/edits")
@@ -2073,6 +2253,9 @@ async def images_edits(request: Request, _=Depends(auth)):
         ref_image_data = _reference_list(raw_images, legacy, "images", {
             name: body.get(name) for name in ("videos", "audios", "files")})
 
+    if (isinstance(prompt, str) and not prompt.strip() and not ref_image_data
+            and not any(thread_fields.get(k) for k in ("thread_id", "previous_task_id"))):
+        raise HTTPException(400, "请提供 prompt、参考图片或需要继续的旁聊；空图片编辑请求不会启动生成")
     if not prompt:
         prompt = "参考此图片并进行生图创作"
 
@@ -2093,7 +2276,7 @@ async def images_edits(request: Request, _=Depends(auth)):
     ref_image_data = await asyncio.to_thread(
         _prepare_reference_images, ref_image_data)
     full_prompt = build_image_prompt(req_obj, _reference_kinds(ref_image_data))
-    gen_timeout = req_obj.timeout or CFG.image_timeout
+    gen_timeout = generation_timeout("image", req_obj.timeout)
     if req_obj.async_:
         return _queue_image(req_obj, full_prompt, ref_image_data)
     try:
@@ -2106,7 +2289,7 @@ async def images_edits(request: Request, _=Depends(auth)):
         raise HTTPException(502, str(exc)) from exc
 
     _remember_media_prompt(req_obj, full_prompt, res)
-    return {**_image_response(req_obj, res), "account": _acc}
+    return {**_image_response(req_obj, res, request), "account": _acc}
 
 
 # ------------------------- 生视频（异步任务） -------------------------
@@ -2273,7 +2456,7 @@ def _video_size(req: VideoRequest) -> str:
                 video_ratio(req.aspect_ratio, req.size), "1280x720")
 
 
-def _video_response(task: dict) -> dict:
+def _video_response(task: dict, request: Request = None) -> dict:
     """Project stored jobs onto the OpenAI Video resource; keep extension fields."""
     out = dict(task)
     status = {"processing": "in_progress", "running": "in_progress", "pending": "queued",
@@ -2293,14 +2476,17 @@ def _video_response(task: dict) -> dict:
         out["progress"] = max(out["progress"], 15)
     result = task.get("result") if isinstance(task.get("result"), dict) else {}
     url = task.get("url") or result.get("url")
+    if result.get("filename"):
+        url = media_url(result["filename"], request)
     if url:
         out["url"] = url
-        out.setdefault("video", {"url": url})
+        out["video"] = {**(task.get("video") or {}), "url": url}
+        out["result"] = {**result, "url": url}
     return out
 
 
 @app.get("/v1/videos")
-def list_videos(limit: int = 20, after: str | None = None, order: str = "desc", _=Depends(auth)):
+def list_videos(limit: int = 20, after: str | None = None, order: str = "desc", request: Request = None, _=Depends(auth)):
     if not 1 <= limit <= 100 or order not in ("asc", "desc"):
         raise HTTPException(400, "limit 必须为 1–100，order 必须为 asc 或 desc")
     tasks = [dict(task) for task in list(store.tasks.values()) if task.get("kind") == "video"]
@@ -2311,7 +2497,7 @@ def list_videos(limit: int = 20, after: str | None = None, order: str = "desc", 
             raise HTTPException(404, "分页任务不存在")
         tasks = tasks[index + 1:]
     page = tasks[:limit]
-    return {"object": "list", "data": [_video_response(task) for task in page],
+    return {"object": "list", "data": [_video_response(task, request) for task in page],
             "first_id": page[0]["id"] if page else None, "last_id": page[-1]["id"] if page else None,
             "has_more": len(tasks) > limit}
 
@@ -2342,13 +2528,15 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
 
     prompt = build_video_prompt(req, kinds)
     req_dur = req.duration if req.duration is not None else req.seconds
-    timeout = req.timeout or default_video_timeout(req_dur, CFG.video_timeout)
+    timeout = generation_timeout("video", req.timeout, req_dur)
+    queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
     with VIDEO_TASK_LOCK:
         if sum(t.get("kind") == "video" and t.get("status") in ("queued", "processing")
                for t in list(store.tasks.values())) >= 8:
             raise HTTPException(429, "Video queue is full; retry later")
         task = store.create_task("video", req.prompt)
         store.update_task(task["id"], api_prompt=prompt, queue_elapsed=0.0, progress=10,
+                          generation_timeout=timeout, queue_timeout=queue_timeout,
                           model=req.model, seconds=video_seconds(req_dur), size=_video_size(req),
                           video_mode=req.video_mode)
 
@@ -2380,16 +2568,18 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
                               **timing.finish(), error=str(exc))
 
     threading.Thread(target=worker, daemon=True).start()
-    return _video_response({**task, "task_id": task["id"], "status": "queued", "progress": 10})
+    return _video_response({**task, "task_id": task["id"], "status": "queued", "progress": 10,
+                            "model": req.model, "seconds": video_seconds(req_dur), "size": _video_size(req),
+                            "generation_timeout": timeout, "queue_timeout": queue_timeout})
 
 
 @app.get("/v1/videos/{task_id}")
 @app.get("/v1/videos/generations/{task_id}")
-def get_video(task_id: str, _=Depends(auth)):
+def get_video(task_id: str, request: Request = None, _=Depends(auth)):
     t = store.get_task(task_id)
     if not t or t.get("kind") != "video":
         raise HTTPException(404, "task 不存在")
-    return _video_response(t)
+    return _video_response(t, request)
 
 
 @app.get("/v1/videos/{task_id}/content")
@@ -2435,7 +2625,7 @@ def _chat_chunk(cid: str, created: int, model: str, delta: dict,
                 finish: str | None = None) -> dict:
     return {"id": cid, "object": "chat.completion.chunk", "created": created,
             "model": model,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}], "usage": None}
 
 
 def _want_usage(stream_options) -> bool:
@@ -2521,7 +2711,7 @@ async def chat_completions(req: ChatRequest, response: Response = None, _=Depend
     images = await asyncio.to_thread(_prepare_reference_images, refs) if refs else []
 
     model = resolve_model(req.model, default="muse-spark")
-    timeout = int(req.timeout or CFG.chat_timeout)
+    timeout = generation_timeout("chat", req.timeout)
     acc = store.pick_account(rotate=True)
     if not acc:
         raise HTTPException(400, "没有可用账号，请先在管理页面导入 cookie")
@@ -2542,13 +2732,17 @@ async def chat_completions(req: ChatRequest, response: Response = None, _=Depend
 
                 def _tee(gen):
                     for piece in gen:
-                        raw_out.append(piece)
+                        if piece is not None:
+                            raw_out.append(piece)
                         yield piece
 
                 stream_gen = _tee(safe_chat_stream(
                     cookies, prompt, expires, timeout, account_id=acc_id,
-                    reference_images=images))
+                    reference_images=images, heartbeat_interval=15))
                 for chunk in stream_gen:
+                    if chunk is None:
+                        yield ": keep-alive\n\n"
+                        continue
                     for piece in _pace_text(chunk):
                         yield _sse(_chat_chunk(cid, created, model, {"content": piece}))
                 yield _sse(_chat_chunk(cid, created, model, {}, finish="stop"))
@@ -2561,16 +2755,20 @@ async def chat_completions(req: ChatRequest, response: Response = None, _=Depend
                 store.mark(acc_id, True, "")
             except MuseAuthError as exc:
                 store.mark(acc_id, False, str(exc))
-                yield _sse({"error": {"message": str(exc), "type": "auth_error", "code": 401}})
+                yield _sse({"error": {"message": str(exc), "type": "authentication_error", "param": None, "code": "401"}})
+                yield "data: [DONE]\n\n"
             except MuseGenerationError as exc:
                 store.mark(acc_id, True, f"助手超时: {str(exc)[:60]}")
                 try:
                     engine.reset_thread()
                 except Exception:
                     pass
-                yield _sse({"error": {"message": str(exc), "type": "server_error", "code": 502}})
+                yield _sse({"error": {"message": str(exc), "type": "server_error", "param": None, "code": "502"}})
+                yield "data: [DONE]\n\n"
             except Exception as exc:
-                yield _sse({"error": {"message": f"内部错误: {exc}", "type": "server_error", "code": 500}})
+                log.exception("Chat stream failed")
+                yield _sse({"error": {"message": "内部错误，请检查服务日志", "type": "server_error", "param": None, "code": "500"}})
+                yield "data: [DONE]\n\n"
         return StreamingResponse(sync_stream(), media_type="text/event-stream",
                                  headers=_usage_headers(_SSE_HEADERS))
 
@@ -2652,7 +2850,7 @@ async def responses_api(req: ResponsesRequest, response: Response = None, _=Depe
     images = await asyncio.to_thread(_prepare_reference_images, refs) if refs else []
 
     model = resolve_model(req.model, default="muse-spark")
-    timeout = int(req.timeout or CFG.chat_timeout)
+    timeout = generation_timeout("chat", req.timeout)
     acc = store.pick_account(rotate=True)
     if not acc:
         raise HTTPException(400, "没有可用账号，请先在管理页面导入 cookie")
@@ -2708,7 +2906,10 @@ async def responses_api(req: ResponsesRequest, response: Response = None, _=Depe
                              "annotations": []}})
                 for chunk in safe_chat_stream(
                         cookies, prompt, expires, timeout, account_id=acc_id,
-                        reference_images=images):
+                    reference_images=images, heartbeat_interval=15):
+                    if chunk is None:
+                        yield ": keep-alive\n\n"
+                        continue
                     full += chunk
                     yield event("response.output_text.delta", {
                         "type": "response.output_text.delta", "item_id": mid,
@@ -2832,7 +3033,7 @@ async def anthropic_messages(req: AnthropicMessagesRequest, response: Response =
 
     msg_id = "msg_" + uuid.uuid4().hex[:24]
     acc_id, cookies, expires = acc["id"], acc["cookies"], acc.get("cookies_exp")
-    timeout = int(CFG.chat_timeout)
+    timeout = generation_timeout("chat")
 
     if req.stream:
         def sync_stream():
@@ -2919,6 +3120,7 @@ async def anthropic_messages(req: AnthropicMessagesRequest, response: Response =
 
 
 @app.get("/v1/media/{name}")
+@app.head("/v1/media/{name}")
 def get_media(name: str):
     p = _media_path(name)
     if not os.path.isfile(p):
@@ -2932,10 +3134,12 @@ def get_generation_queue(_=Depends(auth)):
 
 @app.put("/admin/generation-queue")
 def save_generation_queue(req: QueueSettings, _=Depends(auth)):
-    QUEUE_POLICY.save(req)
+    # Older clients updating only queue_timeout must preserve new timeout fields.
+    QUEUE_POLICY.save(QueueSettings(**{**QUEUE_POLICY.settings(), **req.model_dump(exclude_unset=True)}))
     return QUEUE_POLICY.settings()
 
 @app.get("/v1/media/{name}/thumbnail")
+@app.head("/v1/media/{name}/thumbnail")
 def get_media_thumbnail(name: str):
     _media_path(name)
     try:
@@ -2962,12 +3166,37 @@ def _clear_media_thumbnail(name: str):
 
 
 # ------------------------- 管理：总览 -------------------------
+def _account_inventory() -> dict:
+    """Runtime leases are separate from cached authentication health."""
+    with ACCOUNT_POOL.cond:
+        accounts = store.list_accounts()
+        tasks = store.list_tasks(200)
+        for account in accounts:
+            aid = account["id"]
+            account["busy"] = aid in ACCOUNT_POOL.busy_accounts
+            if not account["busy"]:
+                continue
+            lease = ACCOUNT_POOL.lease_info.get(aid, {})
+            task = next((t for t in tasks if t.get("account") == aid and t.get("status") in
+                         ("queued", "processing", "running", "in_progress")), None)
+            kind = (task or {}).get("kind") or lease.get("kind")
+            account.update(busy_kind=kind, busy_since=(task or {}).get("started_at") or lease.get("started_at"),
+                           busy_task_id=(task or {}).get("id"),
+                           busy_reason={"video": "正在生成视频", "image": "正在生成图片", "chat": "正在回复对话",
+                                        "maintenance": "正在检测账号或读取额度"}.get(kind, "账号正在执行任务或检测"))
+        stats = store.stats()
+        stats.update(busy=sum(a["busy"] for a in accounts),
+                     available=sum(a.get("enabled", True) and a.get("ok") is True and not a["busy"]
+                                   and a.get("essential_ok") is not False
+                                   and (not a.get("expires_at") or a["expires_at"] > time.time()) for a in accounts))
+        return {"accounts": accounts, "stats": stats}
+
+
 @app.get("/admin/status")
 def admin_status(_=Depends(auth)):
     base = _public_base()
     return {
-        "accounts": store.list_accounts(),
-        "stats": store.stats(),
+        **_account_inventory(),
         "generation_queue": QUEUE_POLICY.settings(),
         "tasks": store.list_tasks(20),
         "media_count": len(os.listdir(CFG.media_dir))
@@ -2976,8 +3205,10 @@ def admin_status(_=Depends(auth)):
         "essential_cookies": list(ESSENTIAL_COOKIES),
         "base_url": f"{base}/v1" if base else "",
         "config": {"site": CFG.site_url, "cdp_port": CFG.cdp_port,
-                   "image_timeout": CFG.image_timeout,
-                   "video_timeout": CFG.video_timeout,
+                   "image_timeout": generation_timeout("image"),
+                   "video_timeout": generation_timeout("video"),
+                   "chat_timeout": generation_timeout("chat"),
+                   "video_timeout_tiers": [default_video_timeout(s, CFG.video_timeout) for s in (5, 15, 25)],
                    "host": CFG.host, "port": CFG.port,
                    "public_base": base},
     }
@@ -2986,7 +3217,7 @@ def admin_status(_=Depends(auth)):
 # ------------------------- 管理：账号池 -------------------------
 @app.get("/admin/accounts")
 def list_accounts(_=Depends(auth)):
-    return {"accounts": store.list_accounts(), "stats": store.stats()}
+    return _account_inventory()
 
 
 @app.post("/admin/accounts")
@@ -3123,10 +3354,11 @@ def test_account_proxy(aid: str, req: ProxyTestRequest | None = None, _=Depends(
 
 @app.delete("/admin/accounts/{aid}")
 def del_account(aid: str, _=Depends(auth)):
-    ok = store.delete_account(aid)
-    if not ok:
-        raise HTTPException(404, "账号不存在")
     with ACCOUNT_POOL.cond:
+        if aid in ACCOUNT_POOL.busy_accounts:
+            raise HTTPException(409, "账号正在执行任务或检测，请结束后再删除")
+        if not store.delete_account(aid):
+            raise HTTPException(404, "账号不存在")
         _PROXY_TEST_RECEIPTS.pop(aid, None)
     return {"deleted": True, "id": aid}
 
@@ -3235,14 +3467,22 @@ async def query_quota(aid: str, _=Depends(auth)):
         raise HTTPException(400, "该账号没有 cookie")
 
     def _probe():
-        with GEN_LOCK, _account_operation(aid) as acc:
-            engine.start()
-            q = engine.quota(acc["cookies"], acc.get("cookies_exp"), account_id=aid)
-            if not q.get("found"):
-                raise MuseGenerationError("额度面板未读到有效数据；旧缓存未覆盖")
-            q["checked_at"] = int(time.time())
-            store.update_account(aid, quota=q)
-            return q
+        with ACCOUNT_POOL.cond:
+            if aid in ACCOUNT_POOL.busy_accounts:
+                raise HTTPException(409, "账号正在执行任务或检测，额度暂沿用缓存；请结束后再查询")
+        if not GEN_LOCK.acquire(blocking=False):
+            raise HTTPException(409, "生成容量正在使用中，额度暂沿用缓存；请稍后查询")
+        try:
+            with _account_operation(aid) as acc:
+                engine.start()
+                q = engine.quota(acc["cookies"], acc.get("cookies_exp"), account_id=aid)
+                if not q.get("found"):
+                    raise MuseGenerationError("额度面板未读到有效数据；旧缓存未覆盖")
+                q["checked_at"] = int(time.time())
+                store.update_account(aid, quota=q)
+                return q
+        finally:
+            GEN_LOCK.release()
 
     try:
         return await asyncio.to_thread(_probe)
@@ -3436,8 +3676,11 @@ def admin_tasks(limit: int = 50, _=Depends(auth)):
 
 @app.delete("/admin/tasks/{tid}")
 def del_task(tid: str, _=Depends(auth)):
-    if not store.delete_task(tid):
-        raise HTTPException(404, "任务不存在")
+    try:
+        if not store.delete_task(tid):
+            raise HTTPException(404, "任务不存在")
+    except TaskRunningError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {"deleted": True}
 
 
@@ -3789,6 +4032,7 @@ TRACKED_REPO_PATHS = [
     "LICENSE", "THIRD_PARTY_NOTICES.md", "extension", "deploy", "tools", "web", "tests",
     "CODE_REVIEW.md", "OPENAI_COMPATIBILITY.md", "PROJECT_IMPROVEMENTS.md",
     "MARKDOWN_PRESERVATION.md", "MEDIA_PREVIEW.md", "FINAL_REVIEW.md",
+    "API_REQUEST_GUIDE.md", "API_TEST_REPORT.md", "THIRD_PARTY_INTEGRATION.md", "TIMEOUT_SETTINGS.md",
 ]
 _UPDATE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
@@ -4151,8 +4395,48 @@ async def admin_repo_push(payload: dict = Body(default={}), _=Depends(auth)):
     return await asyncio.to_thread(_do_push)
 
 
+def _install_windows_disconnect_handler(loop):
+    """Finish the interrupted Windows Proactor cleanup for a reset download."""
+    if os.name != "nt":
+        return
+    previous = loop.get_exception_handler()
+
+    def delegate(active_loop, context):
+        if previous is not None:
+            previous(active_loop, context)
+        else:
+            active_loop.default_exception_handler(context)
+
+    def handle(active_loop, context):
+        exc = context.get("exception")
+        callback = getattr(context.get("handle"), "_callback", None)
+        transport = getattr(callback, "__self__", None)
+        if (not isinstance(exc, ConnectionResetError) or getattr(exc, "winerror", None) != 10054
+                or getattr(callback, "__module__", "") != "asyncio.proactor_events"
+                or getattr(callback, "__qualname__", "") != "_ProactorBasePipeTransport._call_connection_lost"
+                or transport is None or getattr(transport, "_called_connection_lost", True)
+                or getattr(transport, "_sock", None) is None):
+            return delegate(active_loop, context)
+        # connection_lost has already run. Do not call it twice or suppress
+        # generation/request errors; finish only the aborted socket cleanup.
+        try:
+            transport._sock.close()
+            transport._sock = None
+            if transport._server is not None:
+                transport._server._detach()
+                transport._server = None
+            transport._called_connection_lost = True
+        except Exception as cleanup_error:
+            return delegate(active_loop, {**context, "exception": cleanup_error,
+                "message": "Windows disconnected socket cleanup failed"})
+        log.info("Windows 客户端关闭了连接（10054），已释放连接资源")
+
+    loop.set_exception_handler(handle)
+
+
 @app.on_event("startup")
 async def _startup():
+    _install_windows_disconnect_handler(asyncio.get_running_loop())
     for task in list(store.tasks.values()):
         if task.get("kind") in ("image", "video") and task.get("status") in ("queued", "processing"):
             store.update_task(task["id"], status="failed", error="服务重启中断了任务，请重新提交")

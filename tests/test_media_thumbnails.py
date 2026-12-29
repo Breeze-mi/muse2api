@@ -48,6 +48,8 @@ async def main():
                 assert len(responses[0].body) < len(original) / 2
                 assert run.call_count == 1
                 assert (await client.get(path)).body == responses[0].body
+                head=await client.request('HEAD',path)
+                assert head.status_code==200 and head.body==b''
                 assert run.call_count == 1
                 # Replacing an existing video must invalidate both URL and cache.
                 source.write_bytes(original)

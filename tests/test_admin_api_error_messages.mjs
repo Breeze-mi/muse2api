@@ -85,6 +85,7 @@ await run("JSON detail preserved", async () => {
   const api = makeApi({ status: 409, text: '{"detail":"账号额度查询失败: session expired"}' });
   await assert.rejects(() => api("/admin/accounts/1/quota"), (e) => {
     assert.strictEqual(e.message, "账号额度查询失败: session expired");
+    assert.equal(e.status, 409, 'The UI must distinguish a busy conflict from a failed quota read');
     return true;
   });
 });

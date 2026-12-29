@@ -92,6 +92,17 @@ with tempfile.TemporaryDirectory(prefix='muse-viewer-test-', dir=Path.home(), ig
         time.sleep(0.3)
         ok(engine._full_image_src(engine.attachments()[-1], timeout=2) is None, 'a viewer with the same thumbnail is not a full-size picture')
 
+        # A hidden, older gallery image may load after the selected viewer opens.
+        # Its larger dimensions must not override the visible result.
+        page.js(page_html(THUMB, FULL))
+        hidden = png(2000, 2600, (40, 40, 240))
+        page.js("document.getElementById('open').addEventListener('click',()=>document.body.insertAdjacentHTML('beforeend',"
+                + json.dumps('<div role="dialog" style="display:none"><img src="'+hidden+'"></div>') + "))")
+        time.sleep(0.3)
+        full = engine._full_image_src(engine.attachments()[-1], timeout=8)
+        ok(full and full['src'] == FULL and (full['w'], full['h']) == (1344, 1792),
+           'a hidden larger gallery image never overrides the selected visible original')
+
         # 4. an already large picture in the chat is used as it is (no click)
         page.js(page_html(BIG_CHAT, FULL))
         time.sleep(0.3)
@@ -110,8 +121,13 @@ with tempfile.TemporaryDirectory(prefix='muse-viewer-test-', dir=Path.home(), ig
         page.js('document.body.innerHTML="";')
         engine._agent_count = lambda: 0
 
+        def insert_user_turn(prompt):
+            page.js("var user=document.createElement('div');user.className='hatch-chat-groupable-bubble bg-chat-user-bubble';user.textContent="
+                    + json.dumps(prompt) + ";document.body.prepend(user)")
+
         def fake_send(prompt):
             page.js(page_html(THUMB, FULL))
+            insert_user_turn(prompt)
             return 'clicked'
         engine._send = fake_send
         res = engine._generate_attached('apple', 'image', time.monotonic() + 30, None, None, set())
@@ -122,6 +138,7 @@ with tempfile.TemporaryDirectory(prefix='muse-viewer-test-', dir=Path.home(), ig
         # 7. no viewer -> the task still succeeds with the thumbnail
         def fake_send_no_viewer(prompt):
             page.js(page_html(THUMB, None))
+            insert_user_turn(prompt)
             return 'clicked'
         engine._send = fake_send_no_viewer
         page.js('document.body.innerHTML="";')
@@ -145,6 +162,7 @@ with tempfile.TemporaryDirectory(prefix='muse-viewer-test-', dir=Path.home(), ig
               });
               document.addEventListener('keydown',function(e){if(e.key==='Escape'){var d=document.getElementById('viewer');if(d)d.remove();}});
             """ % (REF_A, REF_B, THUMB, GEN_WIDE))
+            insert_user_turn(prompt)
             return 'clicked'
         engine._send = fake_send_multi_ref
         engine._full_image_src = lambda a, timeout=8.0: module.MuseEngine._full_image_src(engine, a, timeout)

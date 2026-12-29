@@ -119,15 +119,26 @@ async function upgradeNow(){
 let generationQueueLoaded = false;
 function renderGenerationQueue(settings, config) {
   if (!settings) return;
-  if (!generationQueueLoaded) { $('generationQueueTimeout').value = settings.queue_timeout; generationQueueLoaded = true; }
+  if (!generationQueueLoaded) {
+    $('generationQueueTimeout').value = settings.queue_timeout;
+    $('generationChatTimeout').value = settings.chat_timeout ?? config.chat_timeout ?? 300;
+    $('generationImageTimeout').value = settings.image_timeout ?? config.image_timeout ?? 240;
+    $('generationVideoTimeout').value = settings.video_timeout ?? config.video_timeout ?? 600;
+    $('generationVideoAuto').checked = settings.video_timeout == null;
+    $('generationVideoTimeout').disabled = $('generationVideoAuto').checked;
+    generationQueueLoaded = true;
+  }
+  const tiers = config.video_timeout_tiers || [600,600,840];
   $('generationQueueSummary').textContent = LANG === 'en'
-    ? `Execution budget: video ${config.video_timeout}s · image ${config.image_timeout}s`
-    : `实际生成时限：视频 ${config.video_timeout} 秒 · 图片 ${config.image_timeout} 秒`;
+    ? `Video auto: ≤12s ${tiers[0]}s · 13–20s ${tiers[1]}s · 21–30s ${tiers[2]}s. Queue budget is separate.`
+    : `视频自动模式：≤12 秒 ${tiers[0]} 秒 · 13–20 秒 ${tiers[1]} 秒 · 21–30 秒 ${tiers[2]} 秒。排队另计。`;
 }
 async function saveGenerationQueue() {
   if (!$('generationQueueForm').reportValidity()) return;
   const button=$('generationQueueSave');button.disabled=true;
-  try { await api('/admin/generation-queue',{method:'PUT',body:JSON.stringify({queue_timeout:Number($('generationQueueTimeout').value)})}); generationQueueLoaded=false;await loadStatus();toast('排队设置已保存','ok'); }
+  const settings = {queue_timeout:Number($('generationQueueTimeout').value), chat_timeout:Number($('generationChatTimeout').value),
+    image_timeout:Number($('generationImageTimeout').value), video_timeout:$('generationVideoAuto').checked ? null : Number($('generationVideoTimeout').value)};
+  try { await api('/admin/generation-queue',{method:'PUT',body:JSON.stringify(settings)}); generationQueueLoaded=false;await loadStatus();toast('时限设置已保存','ok'); }
   catch(e){toast(e.message,'bad');}finally{button.disabled=false;}
 }
 function taskDuration(task) {

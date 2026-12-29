@@ -98,7 +98,7 @@
       <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」会真实打开 muse.ai 验证会话。</div>
       <div class="pool-toolbar">
         <input id="poolSearch" type="text" placeholder="搜索标签、账号 ID、代理或备注" aria-label="搜索账号" oninput="renderPool()">
-        <select id="poolFilter" aria-label="账号状态" onchange="renderPool()"><option value="all">全部状态</option><option value="ready">可用</option><option value="cooling">视频冷却</option><option value="error">异常</option><option value="unknown">未检测</option><option value="disabled">已禁用</option></select>
+        <select id="poolFilter" aria-label="账号状态" onchange="renderPool()"><option value="all">全部状态</option><option value="ready">可用</option><option value="busy">占用中</option><option value="cooling">视频冷却</option><option value="error">异常</option><option value="unknown">未检测</option><option value="disabled">已禁用</option></select>
         <select id="poolSort" aria-label="账号排序" onchange="renderPool()"><option value="attention">优先关注异常</option><option value="name">按标签排序</option><option value="used">最近使用</option><option value="quota">额度用量从低到高</option></select>
         <div class="view-switch" role="group" aria-label="账号视图">
           <button id="poolCardView" type="button" aria-pressed="true" onclick="setPoolView('cards')">卡片</button>

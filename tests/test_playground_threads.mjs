@@ -93,3 +93,75 @@ elements.vidSourceTask.value = '';
 assert.throws(() => evaluate("videoRequestBody({prompt:'x'})"), /请先添加/);
 console.log('PASS: UI continuation, refresh, key isolation, transient/persistent polling errors and failure handling');
 console.log('PASS: multi-file request ordering, video mode validation and source-task extension');
+
+// Responses for a different task cannot replace this submission's result.
+elements.vidMode.value = 'text';
+elements.vidSourceTask.value = '';
+fetchTask = async (path, opts) => opts ? {id:'current-video',status:'queued'}
+  : {id:'old-video',status:'completed',result:{url:'/old.mp4',bytes:10}};
+await evaluate('runVideo()');
+assert.match(elements.vidRes.innerHTML,/其他任务/);
+assert.doesNotMatch(elements.vidRes.innerHTML,/生成成功|src="\/old.mp4"/);
+
+// Editing the next prompt during submission cannot change the sent parameters
+// or the prompt displayed alongside the current result; repeat calls do not POST.
+elements.imgPrompt.value = '广州宣传海报';
+elements.imgSize.value = '9:16';
+let submitted, release;
+const didSubmit = new Promise(resolve => {submitted=resolve;});
+fetchTask = async (path, opts) => {
+  if (opts) {
+    assert.equal(JSON.parse(opts.body).prompt,'广州宣传海报');
+    assert.equal(JSON.parse(opts.body).size,'9:16');
+    submitted();
+    return new Promise(resolve => {release=resolve;});
+  }
+  throw new Error('completed submission should not poll');
+};
+const firstRun = evaluate('runImage()');
+await didSubmit;
+const submittedCount = calls.filter(c=>c.opts).length;
+elements.imgPrompt.value = '准备下一张舞者图片';
+elements.imgSize.value = '16:9';
+await evaluate('runImage()');
+assert.equal(calls.filter(c=>c.opts).length,submittedCount);
+release({id:'poster-current',status:'completed',prompt:'广州宣传海报',data:[{url:'/poster.png',bytes:20}]});
+await firstRun;
+assert.match(elements.imgRes.innerHTML,/本次提交：广州宣传海报/);
+assert.match(elements.imgRes.innerHTML,/poster-current|src="\/poster.png"/);
+assert.doesNotMatch(elements.imgRes.innerHTML,/准备下一张舞者图片/);
+
+fetchTask = async () => ({id:'image-missing',status:'completed',data:[]});
+await evaluate('runImage()');
+assert.match(elements.imgRes.innerHTML,/没有返回图片地址/);
+assert.doesNotMatch(elements.imgRes.innerHTML,/生成成功/);
+fetchTask = async () => ({id:'prompt-mismatch',status:'completed',prompt:'旧的提示词',data:[{url:'/old.png',bytes:10}]});
+await evaluate('runImage()');
+assert.match(elements.imgRes.innerHTML,/提示词与本次提交不一致/);
+assert.doesNotMatch(elements.imgRes.innerHTML,/生成成功|src="\/old.png"/);
+
+let gotPoll, releasePoll;
+const polling = new Promise(resolve=>{gotPoll=resolve;});
+fetchTask = async (path,opts) => {
+  if (opts) return {id:'key-changed',status:'queued'};
+  gotPoll();return new Promise(resolve=>{releasePoll=resolve;});
+};
+const lateRun = evaluate('runImage()');
+await polling;
+evaluate("KEY='new-key'");
+releasePoll({id:'key-changed',status:'completed',data:[{url:'/stale.png',bytes:10}]});
+await lateRun;
+assert.match(elements.imgRes.innerHTML,/状态查询中断/);
+assert.doesNotMatch(elements.imgRes.innerHTML,/生成成功|src="\/stale.png"/);
+evaluate("KEY='fixture-key'");
+console.log('PASS: task ID validation, immutable submission, duplicate submission guard, missing media, prompt mismatch and late key responses');
+
+// A one-hour queue budget must not stop UI monitoring after the old 30-minute cap.
+let clock = 0, polls = 0;
+context.Date = class extends Date { static now(){return clock;} };
+context.setTimeout = callback => {clock += 31*60*1000; callback();};
+fetchTask = async () => {polls++;return {id:'long-task',status:'completed'};};
+context.pendingTask = {id:'long-task',status:'queued',queue_timeout:3600,generation_timeout:1800};
+context.pendingBox = {};
+await evaluate("pollMediaTask('/v1/videos/',pendingTask,pendingBox,0,KEY)");
+assert.equal(polls,1,'Configured task budget must keep polling beyond 30 minutes');

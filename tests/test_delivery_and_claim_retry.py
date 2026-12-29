@@ -1,4 +1,4 @@
-"""Regression tests for completion-claim grace retries, Still sending extra retry, and proxy avoidance."""
+"""Regression tests for upstream failures, Still sending extra retry, and proxy avoidance."""
 import importlib.util
 import json
 import os
@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory() as home:
         sess = cookies["hatch_sess"]
         seen_attempts.append(sess)
         if len(seen_attempts) == 1:
-            raise app.MuseGenerationError("模型宣称成品已生成但超过 30 秒未出现媒体附件，终止等待并重试: 成品好了")
+            raise app.MuseGenerationError("上游取片连接中断，需要重新建立连接")
         if len(seen_attempts) == 2:
             raise app.MuseDeliveryError("提示词未成功送达后端（Still sending / Delivery not confirmed），终止等待并重试")
         return {"filename": "recovered.mp4", "size": 123, "kind": "video"}
@@ -141,4 +141,4 @@ with tempfile.TemporaryDirectory() as home:
     assert result["filename"] == "recovered.mp4", result
     assert seen_attempts == ["a1", "a3", "a4"], f"expected proxy-avoiding sequence [a1, a3, a4], got {seen_attempts}"
     assert winner_id == a4["id"], winner_id
-    print("PASS: claim-timeout + Still sending failover avoids same proxy and recovers on attempt #3")
+    print("PASS: upstream failure + Still sending failover avoids same proxy and recovers on attempt #3")

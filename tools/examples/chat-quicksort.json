@@ -1,0 +1,6 @@
+{
+  "model": "muse-spark",
+  "messages": [
+    {"role": "user", "content": "写一个 Python 快排"}
+  ]
+}

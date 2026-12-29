@@ -97,17 +97,17 @@ class ReviewRegressions(unittest.TestCase):
             result = {'filename': 'fixture.png', 'size': 12, 'kind': 'image'}
             with patch.object(FormData, 'close', record_close), \
                  patch.object(app, '_run_generation', return_value=(result, self.account['id'])) as generate:
-                for timeout in ['120', 'bad', '601']:
+                for timeout in ['120', 'bad', '1800', '86401']:
                     response = await client.post('/v1/images/edits', data={'prompt': 'image', 'timeout': timeout},
                         files={'image': ('fixture.png', image, 'image/png')})
-                    self.assertEqual(response.status_code, 200 if timeout == '120' else 400, response.body)
-                self.assertEqual(generate.call_count, 1)
-                self.assertEqual(generate.call_args.args[2], 120)
+                    self.assertEqual(response.status_code, 200 if timeout in ('120','1800') else 400, response.body)
+                self.assertEqual(generate.call_count, 2)
+                self.assertEqual(generate.call_args.args[2], 1800)
                 self.assertIsInstance(generate.call_args.args[2], int)
                 response = await client.post('/v1/images/edits', data={'prompt': 'image'},
                     files={'image': ('invalid.txt', b'no', 'text/plain')})
                 self.assertEqual(response.status_code, 400)
-            self.assertEqual(closed, [True] * 4)
+            self.assertEqual(closed, [True] * 5)
         asyncio.run(check())
 
     def test_cdp_receive_obeys_short_deadline_and_restores_socket_timeout(self):

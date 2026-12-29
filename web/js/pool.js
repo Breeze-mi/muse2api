@@ -35,6 +35,7 @@ function quotaBadge(a){
 }
 
 async function queryQuota(aid, btn){
+  if (accountMaintenanceBlocked(aid)) return;
   if (btn){ btn.disabled = true; btn.textContent = '查询中…'; }
   try{
     const q = await api(`/admin/accounts/${aid}/quota`, {method:'POST'});
@@ -44,10 +45,12 @@ async function queryQuota(aid, btn){
     }else{
       toast('设置面板里没有读到额度数据（可能是页面结构变了）', 'warn');
     }
-    loadPool();
+    await loadPool();
   }catch(e){
-    toast('额度查询失败：' + e.message, 'bad');
-    if (btn){ btn.disabled = false; btn.textContent = '额度'; }
+    toast(e.status === 409 ? e.message : '额度查询失败：' + e.message, e.status === 409 ? 'warn' : 'bad');
+    if (e.status === 409) await loadPool();
+  }finally{
+    if (btn){ btn.disabled = !!accounts.find(a => a.id === aid)?.busy; btn.textContent = '额度'; }
   }
 }
 
@@ -96,16 +99,27 @@ setPoolView(poolView);
 
 function poolState(a){
   if (a.enabled === false) return 'disabled';
+  if (a.busy) return 'busy';
   if (a.ok === false || a.essential_ok === false || (a.expires_at && a.expires_at <= Date.now()/1000)) return 'error';
   if ((a.video_cooldown_until || 0) > Date.now()/1000 || a.video_cooldown_left > 0) return 'cooling';
   return a.ok === true ? 'ready' : 'unknown';
 }
-const poolStateLabels = {ready:'可用', cooling:'视频冷却', error:'异常', unknown:'未检测', disabled:'已禁用'};
-const poolStateClasses = {ready:'ok', cooling:'warn', error:'bad', unknown:'info', disabled:'mute'};
+const poolStateLabels = {ready:'可用', busy:'占用中', cooling:'视频冷却', error:'异常', unknown:'未检测', disabled:'已禁用'};
+const poolStateClasses = {ready:'ok', busy:'info', cooling:'warn', error:'bad', unknown:'info', disabled:'mute'};
+function accountMaintenanceBlocked(id){
+  const a = accounts.find(item => item.id === id);
+  if (!a?.busy) return false;
+  toast((a.busy_reason || '账号正在执行任务或检测') + '，额度暂用缓存，请结束后再操作', 'warn');
+  return true;
+}
+function accountBusyNotice(a){
+  if (!a.busy) return '';
+  return `<div class="account-detail" title="额度、测试和保活需等账号空闲；当前额度为缓存"><span>${esc(a.busy_reason || '账号正在执行任务或检测')}${a.busy_since ? ' · ' + esc(ago(a.busy_since)) : ''}</span>${a.busy_task_id ? `<span class="mono">任务 ${esc(a.busy_task_id)}</span>` : ''}</div>`;
+}
 function filteredPoolAccounts(){
   const query = $('poolSearch').value.trim().toLowerCase();
   const filter = $('poolFilter').value;
-  const order = {error:0, cooling:1, unknown:2, ready:3, disabled:4};
+  const order = {error:0, cooling:1, busy:2, unknown:3, ready:4, disabled:5};
   const result = accounts.filter(a => (filter === 'all' || poolState(a) === filter)
     && (!query || `${a.label || ''} ${a.id} ${a.proxy?.server || ''} ${a.note || ''}`.toLowerCase().includes(query)));
   const sort = $('poolSort').value;
@@ -130,11 +144,12 @@ function accountQuota(a){
   const pct = value != null && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
   const color = pct >= 90 ? 'var(--bad)' : pct >= 75 ? 'var(--warn)' : 'var(--ok)';
   return `<div class="account-quota"><div class="quota-rail"><span style="width:${pct || 0}%;background:${color}"></span></div>
-    <div class="quota-meta"><span>${esc(q.plan || '额度未查询')}${pct == null ? '' : ` · 已用 ${pct}%`}</span><span>${q.checked_at ? esc(ago(q.checked_at)) : '点击额度查询'}</span></div>
+    <div class="quota-meta"><span>${esc(q.plan || (q.found ? '额度缓存' : '额度未查询'))}${pct == null ? '' : ` · 已用 ${pct}%`}</span><span>${q.checked_at ? esc(ago(q.checked_at)) : '点击额度查询'}</span></div>
     ${q.weekly_reset ? `<div class="quota-meta">重置：${esc(q.weekly_reset)}</div>` : ''}</div>`;
 }
 function accountCard(a){
   const state = poolState(a);
+  const locked = a.busy ? 'disabled title="账号占用中，请任务结束后操作"' : '';
   // IDs are generated server-side; labels stay out of executable attributes.
   return `<article class="account-card" data-state="${state}" data-id="${esc(a.id)}">
     <div class="account-top"><div class="account-name"><b title="${esc(a.label || a.id)}">${esc(a.label || a.id)}</b><small class="mono">${esc(a.id)}</small></div>
@@ -142,15 +157,16 @@ function accountCard(a){
       <label class="switch" title="${a.enabled ? '点击禁用' : '点击启用'}"><input type="checkbox" ${a.enabled ? 'checked' : ''} aria-label="${esc(a.label || a.id)}" onchange="toggleAcc('${a.id}', this.checked)"><span class="slider"></span></label></div>
     <dl class="account-metrics" title="统计基于保留的媒体任务记录"><div><dt>成功任务</dt><dd>${Number(a.media_success_count || 0)}</dd></div><div><dt>失败任务</dt><dd>${Number(a.media_fail_count || 0)}</dd></div><div><dt>最后使用</dt><dd>${esc(ago(a.last_used))}</dd></div></dl>
     ${accountQuota(a)}
+    ${accountBusyNotice(a)}
     <div class="account-detail">${expiryBadge(a)}${a.video_24h_count == null ? '' : `<span>24h 视频 ${Number(a.video_24h_count)} 条</span>`}</div>
     ${state === 'cooling' ? `<div class="account-detail"><span class="badge warn">${esc(fmtCooldownLeft(a.video_cooldown_left || Math.max(0, a.video_cooldown_until-Date.now()/1000)))}</span><span>视频冷却至 ${esc(fmtTime(a.video_cooldown_until))}，图片与对话可继续使用</span></div>` : ''}
     <div class="account-detail"><span>${esc(a.proxy?.server || '默认网络')}</span>${proxyStatus(a)}</div>
     <p class="account-note" title="${esc(a.note || '')}">${esc(a.note || '尚无检测记录')}</p>
-    <div class="account-actions"><button type="button" class="ghost" onclick="testAcc('${a.id}')">测试</button><button type="button" class="ghost" onclick="keepaliveOne('${a.id}')">保活</button><button type="button" class="ghost" onclick="queryQuota('${a.id}',this)">额度</button><button type="button" class="ghost account-tasks" onclick="openAccountTasks('${a.id}')">任务</button>
+    <div class="account-actions"><button type="button" class="ghost" ${locked} onclick="testAcc('${a.id}')">测试</button><button type="button" class="ghost" ${locked} onclick="keepaliveOne('${a.id}')">保活</button><button type="button" class="ghost" ${locked} onclick="queryQuota('${a.id}',this)">额度</button><button type="button" class="ghost account-tasks" onclick="openAccountTasks('${a.id}')">任务</button>
       <div class="more-wrap"><button type="button" class="ghost more-trigger" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event,this)">···</button><div class="more-menu" role="menu">
         <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button><button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}')">改名</button><button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>
         ${state === 'cooling' ? `<button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除视频冷却</button>` : ''}
-        <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}')">删除</button></div></div></div></article>`;
+        <button type="button" role="menuitem" class="danger-item" ${locked} onclick="closeRowMenus();delAcc('${a.id}')">删除</button></div></div></div></article>`;
 }
 function openAccountTasks(id){
   $('taskSearch').value = id;
@@ -175,7 +191,7 @@ async function loadPool(){
     accounts = d.accounts || [];
     const st = d.stats || {};
     $('sTotal').textContent = st.total ?? accounts.length;
-    $('sOk').textContent    = st.healthy ?? 0;
+    $('sOk').textContent    = st.available ?? st.healthy ?? 0;
     $('sBad').textContent   = st.error ?? 0;
     $('sDis').textContent   = st.disabled ?? 0;
     $('poolCount').textContent = accounts.length;
@@ -257,6 +273,15 @@ function renderPool(){
         </div></td>
       </tr>`;
     }).join('');
+    for (const row of $('poolBody').querySelectorAll('tr')) {
+      const id = row.querySelector('td:nth-child(2)')?.textContent;
+      const account = visible.find(a => a.id === id);
+      if (!account?.busy) continue;
+      row.children[2].innerHTML = `<span class="badge info">占用中</span>${accountBusyNotice(account)}`;
+      row.querySelectorAll('.act-btn').forEach(button => { button.disabled = true; button.title = '账号占用中，请任务结束后操作'; });
+      const remove = row.querySelector('.danger-item');
+      if (remove){ remove.disabled = true; remove.title = '账号占用中，请任务结束后再删除'; }
+    }
 }
 
 async function clearCooldown(aid){
@@ -343,13 +368,14 @@ async function addAccount(fromManual){
 }
 
 async function testAcc(id){
+  if (accountMaintenanceBlocked(id)) return;
   toast('正在真实打开 muse.ai 校验会话…');
   try{
     const r = await api(`/admin/accounts/${id}/test`, {method:'POST'});
     const quotaStatus = r.quota_error ? `；额度读取失败：${r.quota_error}` : r.quota ? `；额度已刷新：${r.quota.weekly_used_pct ?? '?'}%` : '';
     toast((r.ok ? '✓ ' : '✗ ') + r.message + quotaStatus, r.ok && !r.quota_error ? 'ok' : 'warn');
     loadPool();
-  }catch(e){ toast('测试失败：' + e.message, 'bad'); }
+  }catch(e){ toast(e.status === 409 ? e.message : '测试失败：' + e.message, e.status === 409 ? 'warn' : 'bad'); if (e.status === 409) await loadPool(); }
 }
 
 let proxyAccountId = null;
@@ -460,12 +486,14 @@ $('proxyRemove').addEventListener('click', () => saveProxy(true));
 $('proxyTest').addEventListener('click', testProxy);
 
 async function keepaliveOne(id){
+  if (accountMaintenanceBlocked(id)) return;
   toast('正在为该账号执行会话静默续期…');
   try{
     const r = await api(`/admin/accounts/${id}/keepalive`, {method:'POST'});
+    if (r.busy){ toast('账号正在执行任务或检测，请结束后再保活', 'warn'); await loadPool(); return; }
     toast(r.ok ? `✓ 账号保活成功，新到期时间已更新` : `✗ 保活失败: ${r.error||'未知错误'}`, r.ok ? 'ok' : 'bad');
     loadPool();
-  }catch(e){ toast('保活失败：' + e.message, 'bad'); }
+  }catch(e){ toast(e.status === 409 ? e.message : '保活失败：' + e.message, e.status === 409 ? 'warn' : 'bad'); if (e.status === 409) await loadPool(); }
 }
 
 async function keepaliveAll(){

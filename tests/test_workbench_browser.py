@@ -33,6 +33,7 @@ def main():
     tasks = [{'id':'task-fixture','kind':'image','prompt':full_prompt,'api_prompt':actual_prompt,
               'status':'completed','created_at':now,'result':{'filename':'character.svg','url':'/fixture/character.svg'}}]
     media_requests = []
+    queue_settings = {'queue_timeout':3600,'chat_timeout':None,'image_timeout':None,'video_timeout':None}
     accounts = []
     for index, label in enumerate(["短剧 · 主角", "短剧 · 场景", "备用账号", "待重新登录", "暂停使用"]):
         accounts.append({"id": f"fixture-{index}", "label": label, "enabled": index != 4,
@@ -64,11 +65,19 @@ def main():
                 data = {"accounts": accounts, "stats": {"total": 5, "healthy": 3, "error": 1, "disabled": 1},
                         "tasks": tasks, "media": media, "count": len(tasks), "browser_running": False,
                         "media_count": 0, "api_key": "offline-ui", "config": {},
-                        "generation_queue": {"queue_timeout": 3600}, "up_to_date": True,
+                        "generation_queue": queue_settings, "up_to_date": True,
                         "has_update": False, "managed_deployment": False}
                 body, kind = json.dumps(data).encode(), "application/json"
             self.send_response(200)
             self.send_header("Content-Type", kind)
+            self.end_headers()
+            self.wfile.write(body)
+        def do_PUT(self):
+            assert self.path == '/admin/generation-queue', 'Only timeout settings may change in this fixture'
+            queue_settings.update(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            body=json.dumps(queue_settings).encode()
+            self.send_response(200)
+            self.send_header('Content-Type','application/json')
             self.end_headers()
             self.wfile.write(body)
         def do_POST(self):
@@ -127,6 +136,32 @@ def main():
                     (args.screenshots / (name + ".png")).write_bytes(base64.b64decode(result["result"]["data"]))
 
             wait("typeof setPoolView==='function' && document.querySelectorAll('#poolCards article').length===5")
+            wait("generationQueueLoaded && $('generationChatTimeout').value==='300'")
+            assert page.js("$('generationVideoAuto').checked && $('generationVideoTimeout').disabled")
+            page.js("$('generationVideoAuto').click();$('generationVideoTimeout').value='1800';$('generationChatTimeout').value='900';$('generationImageTimeout').value='1200';saveGenerationQueue()")
+            wait("generationQueueLoaded && !$('generationQueueSave').disabled && $('generationVideoTimeout').value==='1800'")
+            assert queue_settings['video_timeout']==1800 and queue_settings['image_timeout']==1200 and queue_settings['chat_timeout']==900
+            assert page.js("!$('generationVideoTimeout').disabled")
+            page.js("$('generationVideoAuto').click();saveGenerationQueue()")
+            wait("generationQueueLoaded && !$('generationQueueSave').disabled && $('generationVideoAuto').checked && $('generationVideoTimeout').disabled")
+            assert queue_settings['video_timeout'] is None
+            # Busy health is displayed separately and maintenance controls cannot
+            # submit while this account is leased by a generation worker.
+            page.js("accounts[0].busy=true;accounts[0].busy_kind='video';accounts[0].busy_reason='正在生成视频';accounts[0].busy_task_id='fixture-busy';renderPool()")
+            assert page.js("document.querySelector('[data-id=fixture-0]').textContent.includes('占用中') && document.querySelector('[data-id=fixture-0]').textContent.includes('正在生成视频')")
+            assert page.js("Array.from(document.querySelectorAll('[data-id=fixture-0] .account-actions > button')).slice(0,3).every(b=>b.disabled)")
+            page.js("queryQuota('fixture-0');testAcc('fixture-0');keepaliveOne('fixture-0')")
+            page.js("setPoolView('table')")
+            assert page.js("Array.from(document.querySelectorAll('#poolBody tr')).find(r=>r.children[1].textContent==='fixture-0').textContent.includes('占用中')")
+            assert page.js("Array.from(document.querySelectorAll('#poolBody tr')).find(r=>r.children[1].textContent==='fixture-0').querySelectorAll('.act-btn:disabled').length===3")
+            page.js("accounts[0].busy=false;setPoolView('cards');renderPool()")
+            assert page.js("!document.querySelector('[data-id=fixture-0] .account-actions > button').disabled")
+            page.js("loadTasks()")
+            wait("allTasks.some(t=>t.id==='task-fixture')")
+            page.js("allTasks.find(t=>t.id==='task-fixture').status='processing';renderTasks()")
+            assert page.js("document.querySelector('#taskBody button.danger').disabled")
+            page.js("allTasks.find(t=>t.id==='task-fixture').status='completed';renderTasks()")
+            assert page.js("!document.querySelector('#taskBody button.danger').disabled")
             assert page.js("accountImportBody('[{\"name\":\"hatch_sess\",\"value\":\"fixture\",\"expirationDate\":2000000000}]','label').expires.hatch_sess===2000000000")
             assert page.js("accountImportBody('{\"hatch_sess\":\"fixture\"}','label').cookie_header.includes('hatch_sess')")
             assert page.js("accountImportBody('a | hatch_sess=a\\nb | hatch_sess=b','').batch.includes('hatch_sess=b')")
@@ -224,6 +259,9 @@ def main():
             assert page.js("$('mediaPreviewPrompt').textContent===" + json.dumps(full_prompt))
             assert page.js("!$('mediaApiPromptDetails').hidden && $('mediaPreviewApiPrompt').textContent===" + json.dumps(actual_prompt))
             assert page.js("!$('mediaPreviewPrompt').querySelector('b') && $('mediaPreviewPrompt').textContent.endsWith('提示词末尾标记')")
+            wait("_mediaZoom.width>0 && $('mediaPlayer').clientWidth>0")
+            # Let the initial dialog ResizeObserver finish before asserting zoom.
+            page.js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))", await_promise=True)
             # Keep the pixel under the mouse fixed while zooming, across wheel units.
             page.js("""window.zoomAt=(delta,mode=0)=>{const r=$('mediaPlayer').getBoundingClientRect();
               window.wheelPoint={x:Math.round(r.left+r.width*.52),y:Math.round(r.top+r.height*.48)};
@@ -325,6 +363,18 @@ def main():
             state = json.loads(page.js(MuseEngine._POLL_CHAT_JS % -1))
             markdown = html_to_markdown(state['html'])
             assert '## Markdown 保真' in markdown and '- 第一项' in markdown and '```python\ndef f():\n    return 1\n```' in markdown
+            placeholder = ('<div data-hatch-loading-state="chat_message"><div role="status" aria-busy="true">'
+                           '<div aria-hidden="true" class="invisible whitespace-pre-line">'
+                           'python\ndef add(a, b):\n    return a + b\n</div></div></div>')
+            page.js("document.getElementById('markdownFixture').innerHTML=" + json.dumps(placeholder))
+            state = json.loads(page.js(MuseEngine._POLL_CHAT_JS % 0))
+            assert state['stop'] and html_to_markdown(state['html']) == '', 'Lazy Markdown must remain pending even without a Stop button'
+            page.js("document.getElementById('markdownFixture').innerHTML='<div data-hatch-markdown-streaming=\"true\"><p>还在生成</p></div>'")
+            state = json.loads(page.js(MuseEngine._POLL_CHAT_JS % 0))
+            assert state['stop'], 'Active Markdown rendering must keep the stream open'
+            page.js("document.querySelector('#markdownFixture [data-hatch-markdown-streaming]').setAttribute('data-hatch-markdown-streaming','false')")
+            state = json.loads(page.js(MuseEngine._POLL_CHAT_JS % 0))
+            assert not state['stop'] and html_to_markdown(state['html']) == '还在生成'
             page.js("document.getElementById('markdownFixture').remove()")
             assert page.js("JSON.stringify(window.uiErrors)") == "[]"
             print("PASS: themes, pool views, file picker/drop uploads, deduplication/limits, image/video preview, keyboard navigation, selection isolation and mobile layout")

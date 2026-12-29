@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory() as home:
     engine.attachments = lambda: []
     engine._agent_count = lambda: 0
     engine._send = lambda prompt: "clicked"
+    engine.page = SimpleNamespace(js=lambda script: None)
     engine._wait_attachment = lambda *a, **k: queue.pop(0)
     engine.extract_bytes = lambda src, expect: (
         originals[int(src.split("-")[1])] if src.startswith("upload-") else b"generated-result",

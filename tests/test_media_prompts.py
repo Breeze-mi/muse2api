@@ -90,7 +90,7 @@ class MediaPromptTests(unittest.TestCase):
         app.store.save_media_metadata(self.file, prompt=PROMPT, api_prompt=PROMPT+'\nsent',
                                       model='muse-image', cookies={'private':'excluded'}, images=['excluded'])
         task = app.store.create_task('image', 'legacy prompt')
-        app.store.update_task(task['id'], result={'url':'/v1/media/'+quote('legacy file.png')+'?download=1'},
+        app.store.update_task(task['id'], status='completed', result={'url':'/v1/media/'+quote('legacy file.png')+'?download=1'},
                               api_prompt='legacy sent', cookies={'private':'excluded'})
         metadata = app.store.list_media_metadata()
         self.assertEqual(metadata['legacy file.png']['prompt'], 'legacy prompt')

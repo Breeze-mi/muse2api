@@ -18,7 +18,7 @@ def load_waiter(path):
     engine = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MuseEngine")
     names = {"_wait_attachment", "_clean_model_text", "_media_refusal_text", "_media_status_pending",
              "_media_progress_pending", "_media_completion_claim", "_media_service_busy",
-             "_media_quota_exhausted", "_click_builtin_option", "_open_video_viewer"}
+             "_media_quota_exhausted", "_click_builtin_option", "_click_media_retry", "_open_video_viewer"}
     methods = [n for n in engine.body if (isinstance(n, ast.FunctionDef) and n.name in names) or (
         isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and (
             t.id.startswith("_SERVICE_BUSY") or t.id.startswith("_QUOTA_EXHAUSTED")
@@ -45,16 +45,21 @@ def load_waiter(path):
 
 
 def scenario(source, text, ready_at=25, timeout=90, later_text=None, stop_until=0, cover=False,
-             viewer=None, option_click="", wrapper=False, card=None, tail=None):
+             viewer=None, option_click="", wrapper=False, card=None, tail=None,
+             retry_button=False, retry_ack=None, history_text=None):
     scope = load_waiter(source)
     clock = SimpleNamespace(now=0.0)
     def sleep(seconds):
         clock.now += seconds
     scope["time"] = SimpleNamespace(time=lambda: clock.now, sleep=sleep)
     waiter = scope["Waiter"]()
+    retry_calls=[]
     def state(_script):
         current = later_text[1] if later_text and clock.now >= later_text[0] else text
-        return json.dumps({"cnt": 1, "txt": current, "tail": current if tail is None else tail,
+        if retry_calls and retry_ack and not (later_text and clock.now >= later_text[0]):
+            current=retry_ack
+        return json.dumps({"cnt": 1, "txt": (history_text+'\n'+current) if history_text else current,
+                           "latest_txt":current, "tail": current if tail is None else tail,
                            "stop": clock.now < stop_until, "path": "/thread/fixture"})
     waiter.page = SimpleNamespace(js=state)
     waiter._scroll_bottom = lambda: None
@@ -78,14 +83,19 @@ def scenario(source, text, ready_at=25, timeout=90, later_text=None, stop_until=
         option_calls.append(clock.now)
         return option_click
     waiter._click_builtin_option = click_option
+    def retry(_base):
+        if not retry_button:return ''
+        retry_calls.append(clock.now)
+        return '现在再重试一次'
+    waiter._click_media_retry=retry
     try:
         result = waiter._wait_attachment("", timeout, "video")
         outcome = "video" if result and result.get("vSrc") else "timeout"
         return {"outcome": outcome, "elapsed": round(clock.now, 1),
-                "vSrc": (result or {}).get("vSrc"), "option_calls": len(option_calls)}
+                "vSrc": (result or {}).get("vSrc"), "option_calls": len(option_calls), "retry_calls":len(retry_calls)}
     except scope["MuseGenerationError"] as exc:
         return {"outcome": type(exc).__name__, "elapsed": round(clock.now, 1), "error": str(exc),
-                "option_calls": len(option_calls)}
+                "option_calls": len(option_calls), "retry_calls":len(retry_calls)}
 
 
 def cases(source):
@@ -152,6 +162,26 @@ def main():
         print(json.dumps(cases(sys.argv[2]), ensure_ascii=False, sort_keys=True))
         return
     source = ROOT / "engine.py"
+    busy='Paula，这条没生成成功，视频生成通道现在比较繁忙，已经自动重试过一次还是没出成品。'
+    ack='好，已经重新提交生成了，Paula。成品出来我直接发你。'
+    retried=scenario(source,busy,ready_at=120,timeout=600,retry_button=True,retry_ack=ack,history_text=busy)
+    assert retried['outcome']=='video' and retried['retry_calls']==1 and retried['elapsed']>=120,retried
+    placeholder=scenario(source,busy,ready_at=120,timeout=600,retry_button=True,retry_ack=ack,cover=True)
+    assert placeholder['outcome']=='video' and placeholder['retry_calls']==1,placeholder
+    budget=scenario(source,busy,ready_at=None,timeout=30,retry_button=True,retry_ack=ack)
+    assert budget['outcome']=='timeout' and budget['retry_calls']==1 and 30<=budget['elapsed']<31,budget
+    stuck=scenario(source,busy,ready_at=None,timeout=600,retry_button=True)
+    assert stuck['outcome']=='MuseServiceBusyError' and stuck['retry_calls']==1 and 45<=stuck['elapsed']<70,stuck
+    no_button=scenario(source,busy,ready_at=None,timeout=600)
+    assert no_button['outcome']=='MuseServiceBusyError' and no_button['elapsed']<20,no_button
+    normal=scenario(source,'收到，已经开始生成视频，完成后交付。',ready_at=120,retry_button=True,timeout=600)
+    assert normal['outcome']=='video' and normal['retry_calls']==0,normal
+    active=scenario(source,'已经自动重试，正在生成视频，通道比较繁忙，完成后交付。',ready_at=120,retry_button=True,timeout=600)
+    assert active['outcome']=='video' and active['retry_calls']==0,active
+    stopped=scenario(source,busy,ready_at=None,timeout=600,retry_button=True,retry_ack=ack,
+                     later_text=(20,'本周视频生成额度已耗尽'))
+    assert stopped['outcome']=='MuseQuotaExhaustedError' and stopped['elapsed']<30 and stopped['retry_calls']==1,stopped
+    print('PASS: transient retry clicks once; historical failure does not override new progress; no blind retries or quota bypass')
     # #98: the first assistant bubble can be a progress acknowledgement.
     notices = [
         "好的，正在按你的 brief 生成：16:9 横屏、严格 5 秒，橙色小猫在阳光明媚的草地上慢慢走动，纯文本全新生成、不参考任何历史图片。 生成完成后我会直接把成品视频发给你。",
@@ -173,6 +203,13 @@ def main():
         "好的，马上直接生成视频。",
         "立即渲染视频。",
         "正在直出。",
+        "直接生成中 — 1:1 正方形、5 秒、橙色小猫挥爪。",
+        "收到，1:1 正方形、5 秒，小猫轻轻挥爪、固定镜头无文字，直接生成。",
+        "收到，Paula。直接编辑这段参考视频：保留橙色小猫和挥爪动作，背景改为浅绿色，严格 1:1、5 秒，无文字，不续拍。",
+        "好的，正在编辑视频，完成后交付。",
+        "收到，直接续拍这段视频。",
+        "收到，Paula。已按续拍开始制作：严格 1:1 正方形、5 秒，接着原视频结尾，小猫放下爪子并轻轻点头，固定镜头，无文字。生成好就直接发你。",
+        "收到，Paula。已按续拍开始制作。\n生成好了，Paula。严格 1:1 正方形（720×720）、5 秒：无缝接着原视频结尾，同一只橙色小猫放下爪子、轻轻点头微笑，固定镜头，无文字。",
     ]
     for notice in acknowledgements:
         for delay in (150, 450):
@@ -185,6 +222,10 @@ def main():
         "收到，这就直接生成视频，但无法提供视频。",
         "收到，这就直接生成脚本。",
         "现在就生成视频吗？",
+        "直接生成中，但生成失败。",
+        "收到，直接生成脚本。",
+        "收到，直接编辑视频，但编辑失败。",
+        "收到，直接修改提示词。",
     ):
         v = scenario(source, text, ready_at=None, timeout=600)
         assert v["outcome"] == "MuseModelRefusalError" and v["elapsed"] < 25, (text, v)
@@ -218,9 +259,9 @@ def main():
             assert item["outcome"] == "video", (name, item)
             assert item["elapsed"] >= int(name.rsplit("_", 1)[1]), (name, item)
         elif name in ("claim_no_attachment", "deliverable_no_attachment", "first_frame_no_attachment"):
-            # Completion claim with no video card after 30s grace window raises retryable MuseGenerationError
-            assert item["outcome"] == "MuseGenerationError", (name, item)
-            assert 30 <= item["elapsed"] < 35, (name, item)
+            # Prose is not proof of delivery; wait to the original task deadline.
+            assert item["outcome"] == "timeout", (name, item)
+            assert 90 <= item["elapsed"] < 91, (name, item)
         elif name in ("claim_only_cover", "cover_viewer_unavailable"):
             assert item["outcome"] == "timeout" and 45 <= item["elapsed"] < 46, (name, item)
         elif name == "cover_viewer_resolved":

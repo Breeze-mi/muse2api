@@ -114,7 +114,9 @@ async function api(path, opts){
       };
       msg = statusHints[r.status] || ('服务返回了无法解析的响应 (HTTP ' + r.status + ')，请稍后重试或查看服务器日志');
     }
-    throw new Error(msg || ('HTTP ' + r.status));
+    const error = new Error(msg || ('HTTP ' + r.status));
+    error.status = r.status;
+    throw error;
   }
   return data;
 }

@@ -769,6 +769,7 @@ a.pill:hover,.langsel:hover{background:var(--surface-hover);color:var(--text);bo
 .account-grid>.empty{grid-column:1/-1;border:1px dashed var(--line);border-radius:var(--radius)}
 .account-card{min-width:0;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--account-rail,var(--line2));border-radius:11px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column}
 .account-card[data-state="ready"]{--account-rail:var(--ok)}
+.account-card[data-state="busy"]{--account-rail:var(--accent)}
 .account-card[data-state="error"]{--account-rail:var(--bad)}
 .account-card[data-state="cooling"]{--account-rail:var(--warn)}
 .account-top{display:flex;align-items:flex-start;gap:9px;padding:16px 16px 0}
@@ -1042,7 +1043,7 @@ a.pill:hover,.langsel:hover{background:var(--surface-hover);color:var(--text);bo
       <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」会真实打开 muse.ai 验证会话。</div>
       <div class="pool-toolbar">
         <input id="poolSearch" type="text" placeholder="搜索标签、账号 ID、代理或备注" aria-label="搜索账号" oninput="renderPool()">
-        <select id="poolFilter" aria-label="账号状态" onchange="renderPool()"><option value="all">全部状态</option><option value="ready">可用</option><option value="cooling">视频冷却</option><option value="error">异常</option><option value="unknown">未检测</option><option value="disabled">已禁用</option></select>
+        <select id="poolFilter" aria-label="账号状态" onchange="renderPool()"><option value="all">全部状态</option><option value="ready">可用</option><option value="busy">占用中</option><option value="cooling">视频冷却</option><option value="error">异常</option><option value="unknown">未检测</option><option value="disabled">已禁用</option></select>
         <select id="poolSort" aria-label="账号排序" onchange="renderPool()"><option value="attention">优先关注异常</option><option value="name">按标签排序</option><option value="used">最近使用</option><option value="quota">额度用量从低到高</option></select>
         <div class="view-switch" role="group" aria-label="账号视图">
           <button id="poolCardView" type="button" aria-pressed="true" onclick="setPoolView('cards')">卡片</button>
@@ -1771,9 +1772,23 @@ t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s"
               <label for="generationQueueTimeout">独立排队时限（秒，0 为不限）</label>
               <input id="generationQueueTimeout" type="number" min="0" max="86400" required value="3600">
             </div>
+            <div>
+              <label for="generationChatTimeout">聊天生成时限（秒）</label>
+              <input id="generationChatTimeout" type="number" min="1" max="86400" required value="300">
+            </div>
+            <div>
+              <label for="generationImageTimeout">图片生成时限（秒）</label>
+              <input id="generationImageTimeout" type="number" min="1" max="86400" required value="240">
+            </div>
+            <div>
+              <label for="generationVideoTimeout">视频生成时限（秒）</label>
+              <input id="generationVideoTimeout" type="number" min="1" max="86400" required value="600" disabled>
+              <label><input id="generationVideoAuto" type="checkbox" checked onchange="document.getElementById('generationVideoTimeout').disabled=this.checked"> 按视频时长自动调整</label>
+            </div>
+            <div class="hint">保存后用于新请求，无需重启。请求显式传入 timeout 时优先使用该值；正在执行的任务保留原时限。</div>
             <div class="hint" id="generationQueueSummary" style="margin:0"></div>
             <div>
-              <button id="generationQueueSave" type="submit">保存排队设置</button>
+              <button id="generationQueueSave" type="submit">保存时限设置</button>
             </div>
           </div>
         </form>
@@ -2005,6 +2020,13 @@ const I18N_EN = {
   "独立排队时限（秒，0 为不限）": "Separate queue timeout (seconds; 0 = unlimited)",
   "保存排队设置": "Save queue settings",
   "排队设置已保存": "Queue settings saved",
+  "聊天生成时限（秒）": "Chat timeout (seconds)",
+  "图片生成时限（秒）": "Image timeout (seconds)",
+  "视频生成时限（秒）": "Video timeout (seconds)",
+  "按视频时长自动调整": "Adjust automatically by video duration",
+  "保存时限设置": "Save timeout settings",
+  "时限设置已保存": "Timeout settings saved",
+  "保存后用于新请求，无需重启。请求显式传入 timeout 时优先使用该值；正在执行的任务保留原时限。": "Applies to new requests without restart. An explicit request timeout takes priority; running tasks keep their original budget.",
 
 "播放视频": "Play video",
   "关闭预览": "Close preview",
@@ -2134,6 +2156,10 @@ const I18N_EN = {
   "重新生成": "Regenerate",
   "账号总数": "Total accounts",
   "可用": "Available",
+  "占用中": "In use",
+  "任务尚未结束，暂不能删除记录": "The task is still running; its record cannot be deleted yet",
+  "账号占用中，请任务结束后操作": "The account is in use; wait until its task finishes",
+  "额度缓存": "Cached quota",
   "异常": "Error",
   "已禁用": "Disabled",
   "媒体文件": "Media files",
@@ -2802,7 +2828,9 @@ async function api(path, opts){
       };
       msg = statusHints[r.status] || ('服务返回了无法解析的响应 (HTTP ' + r.status + ')，请稍后重试或查看服务器日志');
     }
-    throw new Error(msg || ('HTTP ' + r.status));
+    const error = new Error(msg || ('HTTP ' + r.status));
+    error.status = r.status;
+    throw error;
   }
   return data;
 }
@@ -3005,6 +3033,7 @@ function quotaBadge(a){
 }
 
 async function queryQuota(aid, btn){
+  if (accountMaintenanceBlocked(aid)) return;
   if (btn){ btn.disabled = true; btn.textContent = '查询中…'; }
   try{
     const q = await api(`/admin/accounts/${aid}/quota`, {method:'POST'});
@@ -3014,10 +3043,12 @@ async function queryQuota(aid, btn){
     }else{
       toast('设置面板里没有读到额度数据（可能是页面结构变了）', 'warn');
     }
-    loadPool();
+    await loadPool();
   }catch(e){
-    toast('额度查询失败：' + e.message, 'bad');
-    if (btn){ btn.disabled = false; btn.textContent = '额度'; }
+    toast(e.status === 409 ? e.message : '额度查询失败：' + e.message, e.status === 409 ? 'warn' : 'bad');
+    if (e.status === 409) await loadPool();
+  }finally{
+    if (btn){ btn.disabled = !!accounts.find(a => a.id === aid)?.busy; btn.textContent = '额度'; }
   }
 }
 
@@ -3066,16 +3097,27 @@ setPoolView(poolView);
 
 function poolState(a){
   if (a.enabled === false) return 'disabled';
+  if (a.busy) return 'busy';
   if (a.ok === false || a.essential_ok === false || (a.expires_at && a.expires_at <= Date.now()/1000)) return 'error';
   if ((a.video_cooldown_until || 0) > Date.now()/1000 || a.video_cooldown_left > 0) return 'cooling';
   return a.ok === true ? 'ready' : 'unknown';
 }
-const poolStateLabels = {ready:'可用', cooling:'视频冷却', error:'异常', unknown:'未检测', disabled:'已禁用'};
-const poolStateClasses = {ready:'ok', cooling:'warn', error:'bad', unknown:'info', disabled:'mute'};
+const poolStateLabels = {ready:'可用', busy:'占用中', cooling:'视频冷却', error:'异常', unknown:'未检测', disabled:'已禁用'};
+const poolStateClasses = {ready:'ok', busy:'info', cooling:'warn', error:'bad', unknown:'info', disabled:'mute'};
+function accountMaintenanceBlocked(id){
+  const a = accounts.find(item => item.id === id);
+  if (!a?.busy) return false;
+  toast((a.busy_reason || '账号正在执行任务或检测') + '，额度暂用缓存，请结束后再操作', 'warn');
+  return true;
+}
+function accountBusyNotice(a){
+  if (!a.busy) return '';
+  return `<div class="account-detail" title="额度、测试和保活需等账号空闲；当前额度为缓存"><span>${esc(a.busy_reason || '账号正在执行任务或检测')}${a.busy_since ? ' · ' + esc(ago(a.busy_since)) : ''}</span>${a.busy_task_id ? `<span class="mono">任务 ${esc(a.busy_task_id)}</span>` : ''}</div>`;
+}
 function filteredPoolAccounts(){
   const query = $('poolSearch').value.trim().toLowerCase();
   const filter = $('poolFilter').value;
-  const order = {error:0, cooling:1, unknown:2, ready:3, disabled:4};
+  const order = {error:0, cooling:1, busy:2, unknown:3, ready:4, disabled:5};
   const result = accounts.filter(a => (filter === 'all' || poolState(a) === filter)
     && (!query || `${a.label || ''} ${a.id} ${a.proxy?.server || ''} ${a.note || ''}`.toLowerCase().includes(query)));
   const sort = $('poolSort').value;
@@ -3100,11 +3142,12 @@ function accountQuota(a){
   const pct = value != null && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
   const color = pct >= 90 ? 'var(--bad)' : pct >= 75 ? 'var(--warn)' : 'var(--ok)';
   return `<div class="account-quota"><div class="quota-rail"><span style="width:${pct || 0}%;background:${color}"></span></div>
-    <div class="quota-meta"><span>${esc(q.plan || '额度未查询')}${pct == null ? '' : ` · 已用 ${pct}%`}</span><span>${q.checked_at ? esc(ago(q.checked_at)) : '点击额度查询'}</span></div>
+    <div class="quota-meta"><span>${esc(q.plan || (q.found ? '额度缓存' : '额度未查询'))}${pct == null ? '' : ` · 已用 ${pct}%`}</span><span>${q.checked_at ? esc(ago(q.checked_at)) : '点击额度查询'}</span></div>
     ${q.weekly_reset ? `<div class="quota-meta">重置：${esc(q.weekly_reset)}</div>` : ''}</div>`;
 }
 function accountCard(a){
   const state = poolState(a);
+  const locked = a.busy ? 'disabled title="账号占用中，请任务结束后操作"' : '';
   // IDs are generated server-side; labels stay out of executable attributes.
   return `<article class="account-card" data-state="${state}" data-id="${esc(a.id)}">
     <div class="account-top"><div class="account-name"><b title="${esc(a.label || a.id)}">${esc(a.label || a.id)}</b><small class="mono">${esc(a.id)}</small></div>
@@ -3112,15 +3155,16 @@ function accountCard(a){
       <label class="switch" title="${a.enabled ? '点击禁用' : '点击启用'}"><input type="checkbox" ${a.enabled ? 'checked' : ''} aria-label="${esc(a.label || a.id)}" onchange="toggleAcc('${a.id}', this.checked)"><span class="slider"></span></label></div>
     <dl class="account-metrics" title="统计基于保留的媒体任务记录"><div><dt>成功任务</dt><dd>${Number(a.media_success_count || 0)}</dd></div><div><dt>失败任务</dt><dd>${Number(a.media_fail_count || 0)}</dd></div><div><dt>最后使用</dt><dd>${esc(ago(a.last_used))}</dd></div></dl>
     ${accountQuota(a)}
+    ${accountBusyNotice(a)}
     <div class="account-detail">${expiryBadge(a)}${a.video_24h_count == null ? '' : `<span>24h 视频 ${Number(a.video_24h_count)} 条</span>`}</div>
     ${state === 'cooling' ? `<div class="account-detail"><span class="badge warn">${esc(fmtCooldownLeft(a.video_cooldown_left || Math.max(0, a.video_cooldown_until-Date.now()/1000)))}</span><span>视频冷却至 ${esc(fmtTime(a.video_cooldown_until))}，图片与对话可继续使用</span></div>` : ''}
     <div class="account-detail"><span>${esc(a.proxy?.server || '默认网络')}</span>${proxyStatus(a)}</div>
     <p class="account-note" title="${esc(a.note || '')}">${esc(a.note || '尚无检测记录')}</p>
-    <div class="account-actions"><button type="button" class="ghost" onclick="testAcc('${a.id}')">测试</button><button type="button" class="ghost" onclick="keepaliveOne('${a.id}')">保活</button><button type="button" class="ghost" onclick="queryQuota('${a.id}',this)">额度</button><button type="button" class="ghost account-tasks" onclick="openAccountTasks('${a.id}')">任务</button>
+    <div class="account-actions"><button type="button" class="ghost" ${locked} onclick="testAcc('${a.id}')">测试</button><button type="button" class="ghost" ${locked} onclick="keepaliveOne('${a.id}')">保活</button><button type="button" class="ghost" ${locked} onclick="queryQuota('${a.id}',this)">额度</button><button type="button" class="ghost account-tasks" onclick="openAccountTasks('${a.id}')">任务</button>
       <div class="more-wrap"><button type="button" class="ghost more-trigger" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event,this)">···</button><div class="more-menu" role="menu">
         <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button><button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}')">改名</button><button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>
         ${state === 'cooling' ? `<button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除视频冷却</button>` : ''}
-        <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}')">删除</button></div></div></div></article>`;
+        <button type="button" role="menuitem" class="danger-item" ${locked} onclick="closeRowMenus();delAcc('${a.id}')">删除</button></div></div></div></article>`;
 }
 function openAccountTasks(id){
   $('taskSearch').value = id;
@@ -3145,7 +3189,7 @@ async function loadPool(){
     accounts = d.accounts || [];
     const st = d.stats || {};
     $('sTotal').textContent = st.total ?? accounts.length;
-    $('sOk').textContent    = st.healthy ?? 0;
+    $('sOk').textContent    = st.available ?? st.healthy ?? 0;
     $('sBad').textContent   = st.error ?? 0;
     $('sDis').textContent   = st.disabled ?? 0;
     $('poolCount').textContent = accounts.length;
@@ -3227,6 +3271,15 @@ function renderPool(){
         </div></td>
       </tr>`;
     }).join('');
+    for (const row of $('poolBody').querySelectorAll('tr')) {
+      const id = row.querySelector('td:nth-child(2)')?.textContent;
+      const account = visible.find(a => a.id === id);
+      if (!account?.busy) continue;
+      row.children[2].innerHTML = `<span class="badge info">占用中</span>${accountBusyNotice(account)}`;
+      row.querySelectorAll('.act-btn').forEach(button => { button.disabled = true; button.title = '账号占用中，请任务结束后操作'; });
+      const remove = row.querySelector('.danger-item');
+      if (remove){ remove.disabled = true; remove.title = '账号占用中，请任务结束后再删除'; }
+    }
 }
 
 async function clearCooldown(aid){
@@ -3313,13 +3366,14 @@ async function addAccount(fromManual){
 }
 
 async function testAcc(id){
+  if (accountMaintenanceBlocked(id)) return;
   toast('正在真实打开 muse.ai 校验会话…');
   try{
     const r = await api(`/admin/accounts/${id}/test`, {method:'POST'});
     const quotaStatus = r.quota_error ? `；额度读取失败：${r.quota_error}` : r.quota ? `；额度已刷新：${r.quota.weekly_used_pct ?? '?'}%` : '';
     toast((r.ok ? '✓ ' : '✗ ') + r.message + quotaStatus, r.ok && !r.quota_error ? 'ok' : 'warn');
     loadPool();
-  }catch(e){ toast('测试失败：' + e.message, 'bad'); }
+  }catch(e){ toast(e.status === 409 ? e.message : '测试失败：' + e.message, e.status === 409 ? 'warn' : 'bad'); if (e.status === 409) await loadPool(); }
 }
 
 let proxyAccountId = null;
@@ -3430,12 +3484,14 @@ $('proxyRemove').addEventListener('click', () => saveProxy(true));
 $('proxyTest').addEventListener('click', testProxy);
 
 async function keepaliveOne(id){
+  if (accountMaintenanceBlocked(id)) return;
   toast('正在为该账号执行会话静默续期…');
   try{
     const r = await api(`/admin/accounts/${id}/keepalive`, {method:'POST'});
+    if (r.busy){ toast('账号正在执行任务或检测，请结束后再保活', 'warn'); await loadPool(); return; }
     toast(r.ok ? `✓ 账号保活成功，新到期时间已更新` : `✗ 保活失败: ${r.error||'未知错误'}`, r.ok ? 'ok' : 'bad');
     loadPool();
-  }catch(e){ toast('保活失败：' + e.message, 'bad'); }
+  }catch(e){ toast(e.status === 409 ? e.message : '保活失败：' + e.message, e.status === 409 ? 'warn' : 'bad'); if (e.status === 409) await loadPool(); }
 }
 
 async function keepaliveAll(){
@@ -3513,7 +3569,7 @@ $('taskBody').addEventListener('click', e => {
 
 function _normTaskStatus(st){
   if (st === 'completed' || st === 'succeeded') return 'succeeded';
-  if (st === 'processing' || st === 'running') return 'processing';
+  if (st === 'processing' || st === 'running' || st === 'in_progress') return 'processing';
   if (st === 'queued' || st === 'pending') return 'queued';
   if (st === 'failed' || st === 'error') return 'failed';
   return st || '';
@@ -3630,7 +3686,14 @@ function renderTasks(){
       <td>${out}</td>
       <td><button class="danger mini icon-btn" onclick="delTask('${item.id}')" title="删除" aria-label="删除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button></td>
     </tr>`;
-  }).join('');
+    }).join('');
+    for (const row of $('taskBody').querySelectorAll('tr')) {
+      const id = row.querySelector('[data-task-prompt]')?.dataset.taskPrompt;
+      const task = slice.find(item => item.id === id);
+      if (!task || !['processing','queued'].includes(_normTaskStatus(task.status))) continue;
+      const button = row.querySelector('button.danger');
+      if (button){ button.disabled = true; button.title = '任务尚未结束，暂不能删除记录'; }
+    }
 }
 
 function onTaskFilterChange(){ taskPage = 1; renderTasks(); }
@@ -3663,11 +3726,13 @@ async function loadTasks(){
   }
 }
 async function delTask(id){
+  const task = allTasks.find(item => item.id === id);
+  if (task && ['processing','queued'].includes(_normTaskStatus(task.status))) return toast('任务尚未结束，暂不能删除记录', 'warn');
   try{ await api('/admin/tasks/' + id, {method:'DELETE'}); loadTasks(); }
   catch(e){ toast('删除失败：' + e.message, 'bad'); }
 }
 async function clearTasks(){
-  if (!confirm('确定清空全部任务记录？（已生成的媒体文件不会被删除）')) return;
+  if (!confirm('确定清空已结束的任务记录？未完成任务将保留，媒体文件不会被删除。')) return;
   try{
     const r = await api('/admin/tasks/clear', {method:'POST', body: JSON.stringify({keep: 0})});
     toast(`已清空 ${r.removed} 条记录`, 'ok'); loadTasks();
@@ -4275,22 +4340,47 @@ function mediaThreadLink(task){
   return `<p><a href="https://muse.ai/thread/${encodeURIComponent(task.thread_id)}" target="_blank" rel="noopener noreferrer">打开生成所在旁聊</a></p>`;
 }
 async function pollMediaTask(path, task, box, t0, scope){
-  const deadline = Date.now() + 30 * 60 * 1000;
+  const taskId = task.id;
+  if (typeof taskId !== 'string' || !taskId) throw new Error('服务没有返回有效任务编号，请查看任务记录');
+  function checkScope(){
+    if (KEY !== scope) {
+      const error = new Error('登录信息已变更，请在任务记录查看结果，勿重复提交');
+      error.monitorOnly = true;
+      throw error;
+    }
+  }
+  checkScope();
+  const queueBudget = Number(task.queue_timeout), executionBudget = Number(task.generation_timeout);
+  const hasBudget = task.queue_timeout != null && Number.isFinite(queueBudget) && queueBudget >= 0 && Number.isFinite(executionBudget) && executionBudget > 0;
+  const deadline = hasBudget ? (queueBudget === 0 ? Infinity : t0 + (queueBudget + executionBudget + 300) * 1000) : Date.now() + 30 * 60 * 1000;
   let failures = 0;
   while (!['completed', 'succeeded'].includes(task.status)) {
     if (task.status === 'failed') throw new Error(task.error?.message || task.error || '生成失败');
     if (Date.now() >= deadline) {
-      const error = new Error('等待超过 30 分钟，请在任务记录查看结果，勿重复提交');
+      const error = new Error('监测时间已到，请在任务记录查看结果，勿重复提交');
       error.monitorOnly = true;
       throw error;
     }
-    box.textContent = `任务 ${task.id} · ${task.status} · 已等待 ${Math.floor((Date.now()-t0)/1000)} 秒`;
+    const pending = ['processing','in_progress','running'].includes(task.status);
+    const english = typeof LANG !== 'undefined' && LANG === 'en';
+    const statusLabel = english ? (pending ? 'Generating; waiting for media' : 'Queued') : (pending ? '正在生成，等待媒体文件' : '排队等待');
+    const elapsed = Math.floor((Date.now()-t0)/1000);
+    box.textContent = english ? `Task ${task.id} · ${statusLabel} · ${elapsed}s. This may take several minutes. Polling continues; do not submit again.`
+      : `任务 ${task.id} · ${statusLabel} · 已等待 ${elapsed} 秒。生成可能需要数分钟，页面会继续查询，无需再次提交。`;
     await new Promise(resolve => setTimeout(resolve, 3000));
     try {
-      if (KEY !== scope) throw new Error('登录信息已变更，请在任务记录查看结果，勿重复提交');
-      task = await api(path + encodeURIComponent(task.id));
+      checkScope();
+      const next = await api(path + encodeURIComponent(taskId));
+      checkScope();
+      if (next.id !== taskId) {
+        const error = new Error('服务返回了其他任务的结果，请在任务记录核对；本次监测已停止');
+        error.monitorOnly = true;
+        throw error;
+      }
+      task = next;
       failures = 0;
     } catch (e) {
+      if (e.monitorOnly) throw e;
       if (KEY !== scope || ++failures >= 6) {
         const error = new Error(KEY !== scope ? e.message : '状态查询暂时失败，请在任务记录查看结果，勿重复提交');
         error.monitorOnly = true;
@@ -4299,6 +4389,10 @@ async function pollMediaTask(path, task, box, t0, scope){
     }
   }
   return task;
+}
+function submittedMediaInfo(task, prompt){
+  const excerpt = prompt.length > 120 ? prompt.slice(0,120) + '…' : prompt;
+  return `<p class="hint">本次提交：${esc(excerpt)}</p><p class="mono hint">任务 ${esc(task.id)}</p>`;
 }
 function bindGenerationPreview(box, task, prompt, kind, url, bytes){
   const media = {...task, prompt:task.prompt || prompt, kind, url, bytes,
@@ -4310,25 +4404,29 @@ function bindGenerationPreview(box, task, prompt, kind, url, bytes){
 
 async function runImage(){
   const btn = $('imgBtn'), box = $('imgRes');
+  if (btn.disabled) return;
   const prompt = $('imgPrompt').value.trim();
   if (!prompt) return toast('请输入提示词', 'warn');
-  const scope = KEY, t0 = Date.now();
+  const scope = KEY, t0 = Date.now(), size = $('imgSize').value;
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…';
   box.className = 'result show';
+  box.onclick = null;
   if ($('imgEmpty')) $('imgEmpty').hidden = true;
   box.innerHTML = '<span class="spin"></span>正在提交图片任务，生成期间会持续查询状态…';
   try{
-    const options = await mediaThreadOptions('imgThread', scope);
-    const references = await imageReferenceOptions();
+    const [options, references] = await Promise.all([mediaThreadOptions('imgThread', scope), imageReferenceOptions()]);
     if (KEY !== scope) throw new Error('登录信息已变更，请重新提交');
     let r = await api('/v1/images/tasks', {method:'POST',
-      body: JSON.stringify({prompt, size: $('imgSize').value, timeout:600, ...options, ...references})});
+      body: JSON.stringify({prompt, size, ...options, ...references})});
     r = await pollMediaTask('/v1/images/tasks/', r, box, t0, scope);
+    const it = r.data?.[0];
+    if (!it?.url) throw new Error('任务已结束但没有返回图片地址，请查看任务记录');
+    if (typeof r.prompt === 'string' && r.prompt !== prompt) throw new Error('任务中的提示词与本次提交不一致，请在任务记录核对');
     await rememberMediaThread(r, scope);
-    const it = r.data[0];
+    if (KEY !== scope) throw new Error('登录信息已变更，请在任务记录查看结果');
     box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
       <span class="mono" style="color:var(--muted);margin-left:10px">${((Date.now()-t0)/1000).toFixed(1)}s · ${fmtBytes(it.bytes)}</span>
-      ${mediaThreadLink(r)}<button type="button" class="result-media-preview" data-generated-preview title="预览图片与完整提示词"><img src="${esc(it.url)}" alt="生成的图片，点击预览与查看提示词"></button>
+      ${submittedMediaInfo(r,prompt)}${mediaThreadLink(r)}<button type="button" class="result-media-preview" data-generated-preview title="预览图片与完整提示词"><img src="${esc(it.url)}" alt="生成的图片，点击预览与查看提示词"></button>
       <button type="button" class="ghost mini" data-generated-preview>查看完整提示词</button>
       <details class="api-preview"><summary>查看响应数据</summary><pre class="out">${esc(JSON.stringify(r, null, 2))}</pre></details>`;
     bindGenerationPreview(box,r,prompt,'image',it.url,it.bytes);
@@ -4339,27 +4437,39 @@ async function runImage(){
 }
 async function runVideo(){
   const btn = $('vidBtn'), box = $('vidRes');
+  if (btn.disabled) return;
   const prompt = $('vidPrompt').value.trim();
   if (!prompt) return toast('请输入提示词', 'warn');
   const scope = KEY, t0 = Date.now();
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…';
   box.className = 'result show';
+  box.onclick = null;
   if ($('vidEmpty')) $('vidEmpty').hidden = true;
   box.innerHTML = '<span class="spin"></span>正在创建视频任务…';
   try{
-    const options = await mediaThreadOptions('vidThread', scope);
-    if (KEY !== scope) throw new Error('登录信息已变更，请重新提交');
     const seconds = Number($('vidDur').value);
     if (!Number.isInteger(seconds) || seconds < 4 || seconds > 30) throw new Error('视频时长需为 4–30 秒的整数');
-    const request = videoRequestBody({prompt, seconds:String(seconds), size: $('vidSize').value, ...options});
+    const request = videoRequestBody({prompt, seconds:String(seconds), size: $('vidSize').value});
+    const options = await mediaThreadOptions('vidThread', scope);
+    if (KEY !== scope) throw new Error('登录信息已变更，请重新提交');
+    if (request.body instanceof FormData) {
+      for (const [key,value] of Object.entries(options)) request.body.append(key,String(value));
+    } else request.body = JSON.stringify({...JSON.parse(request.body),...options});
+    if ($('vidRequestPreview')) {
+      const preview = JSON.parse($('vidRequestPreview').textContent);
+      $('vidRequestPreview').textContent = JSON.stringify({...preview,...options},null,2);
+    }
     let task = await api(request.path, {method:'POST', body:request.body});
     task = await pollMediaTask('/v1/videos/', task, box, t0, scope);
-    await rememberMediaThread(task, scope);
     const vurl = task.result?.url || task.url || '';
     const vbytes = task.result?.bytes || 0;
+    if (!vurl) throw new Error('任务已结束但没有返回视频地址，请查看任务记录');
+    if (typeof task.prompt === 'string' && task.prompt !== prompt) throw new Error('任务中的提示词与本次提交不一致，请在任务记录核对');
+    await rememberMediaThread(task, scope);
+    if (KEY !== scope) throw new Error('登录信息已变更，请在任务记录查看结果');
     box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
       <span class="mono" style="color:var(--muted);margin-left:10px">${((Date.now()-t0)/1000).toFixed(1)}s · ${fmtBytes(vbytes)}</span>
-      ${mediaThreadLink(task)}<video src="${esc(vurl)}" controls playsinline></video>
+      ${submittedMediaInfo(task,prompt)}${mediaThreadLink(task)}<video src="${esc(vurl)}" controls playsinline></video>
       <button type="button" class="ghost mini" data-generated-preview>预览视频与完整提示词</button>
       <details class="api-preview"><summary>查看响应数据</summary><pre class="out">${esc(JSON.stringify(task, null, 2))}</pre></details>`;
     bindGenerationPreview(box,task,prompt,'video',vurl,vbytes);
@@ -4497,15 +4607,26 @@ async function upgradeNow(){
 let generationQueueLoaded = false;
 function renderGenerationQueue(settings, config) {
   if (!settings) return;
-  if (!generationQueueLoaded) { $('generationQueueTimeout').value = settings.queue_timeout; generationQueueLoaded = true; }
+  if (!generationQueueLoaded) {
+    $('generationQueueTimeout').value = settings.queue_timeout;
+    $('generationChatTimeout').value = settings.chat_timeout ?? config.chat_timeout ?? 300;
+    $('generationImageTimeout').value = settings.image_timeout ?? config.image_timeout ?? 240;
+    $('generationVideoTimeout').value = settings.video_timeout ?? config.video_timeout ?? 600;
+    $('generationVideoAuto').checked = settings.video_timeout == null;
+    $('generationVideoTimeout').disabled = $('generationVideoAuto').checked;
+    generationQueueLoaded = true;
+  }
+  const tiers = config.video_timeout_tiers || [600,600,840];
   $('generationQueueSummary').textContent = LANG === 'en'
-    ? `Execution budget: video ${config.video_timeout}s · image ${config.image_timeout}s`
-    : `实际生成时限：视频 ${config.video_timeout} 秒 · 图片 ${config.image_timeout} 秒`;
+    ? `Video auto: ≤12s ${tiers[0]}s · 13–20s ${tiers[1]}s · 21–30s ${tiers[2]}s. Queue budget is separate.`
+    : `视频自动模式：≤12 秒 ${tiers[0]} 秒 · 13–20 秒 ${tiers[1]} 秒 · 21–30 秒 ${tiers[2]} 秒。排队另计。`;
 }
 async function saveGenerationQueue() {
   if (!$('generationQueueForm').reportValidity()) return;
   const button=$('generationQueueSave');button.disabled=true;
-  try { await api('/admin/generation-queue',{method:'PUT',body:JSON.stringify({queue_timeout:Number($('generationQueueTimeout').value)})}); generationQueueLoaded=false;await loadStatus();toast('排队设置已保存','ok'); }
+  const settings = {queue_timeout:Number($('generationQueueTimeout').value), chat_timeout:Number($('generationChatTimeout').value),
+    image_timeout:Number($('generationImageTimeout').value), video_timeout:$('generationVideoAuto').checked ? null : Number($('generationVideoTimeout').value)};
+  try { await api('/admin/generation-queue',{method:'PUT',body:JSON.stringify(settings)}); generationQueueLoaded=false;await loadStatus();toast('时限设置已保存','ok'); }
   catch(e){toast(e.message,'bad');}finally{button.disabled=false;}
 }
 function taskDuration(task) {

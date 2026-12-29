@@ -29,6 +29,7 @@
 .account-grid>.empty{grid-column:1/-1;border:1px dashed var(--line);border-radius:var(--radius)}
 .account-card{min-width:0;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--account-rail,var(--line2));border-radius:11px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column}
 .account-card[data-state="ready"]{--account-rail:var(--ok)}
+.account-card[data-state="busy"]{--account-rail:var(--accent)}
 .account-card[data-state="error"]{--account-rail:var(--bad)}
 .account-card[data-state="cooling"]{--account-rail:var(--warn)}
 .account-top{display:flex;align-items:flex-start;gap:9px;padding:16px 16px 0}

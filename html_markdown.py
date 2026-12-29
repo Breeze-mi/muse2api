@@ -72,7 +72,11 @@ class _TreeBuilder(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
         hidden = "hidden" in values or bool(re.search(r"display\s*:\s*none", values.get("style") or "", re.I))
-        if self._dropped or tag in _DROPPED or hidden:
+        # Muse's lazy Markdown loader includes flattened, invisible text for
+        # sizing its skeleton. It is replaced by the formatted message later;
+        # converting it would lose fences, line breaks and code indentation.
+        loading_message = values.get("data-hatch-loading-state") == "chat_message"
+        if self._dropped or tag in _DROPPED or hidden or loading_message:
             # Void tags never get an end tag, so counting them would keep the
             # dropped subtree open forever and swallow the rest of the reply.
             if tag not in _VOID:
@@ -184,7 +188,7 @@ def _inline_node(node: _Node) -> str:
     return _inline(node.children)
 
 
-def _fenced(node: _Node) -> str:
+def _fenced(node: _Node, language_hint: str = "") -> str:
     language = ""
     code = node
     for child in node.children:
@@ -194,12 +198,27 @@ def _fenced(node: _Node) -> str:
             language = match.group(1) if match else ""
             language = language or child.attrs.get("data-language", "") or node.attrs.get("data-language", "")
             break
+    language = re.sub(r"[^A-Za-z0-9_+.#-]", "", language or language_hint)[:64]
     body = _plain_text(code).rstrip("\n")
     # The fence must outrun any backtick run inside the body, or a code block
     # that itself contains a fenced block would terminate the outer fence.
     longest = max((len(run) for run in re.findall(r"`+", body)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}{language}\n{body}\n{fence}"
+
+
+def _hatch_code_block(node: _Node) -> str:
+    """Muse keeps the language in an outer data-lang wrapper and toolbar."""
+    nodes = [node]
+    pre = None
+    language = ""
+    while nodes:
+        current = nodes.pop()
+        if current.tag == "pre" and pre is None:
+            pre = current
+        language = language or current.attrs.get("data-lang", "")
+        nodes.extend(child for child in reversed(current.children) if isinstance(child, _Node))
+    return _fenced(pre, language) if pre is not None else ""
 
 
 _RENDERER_BULLET = re.compile("^[-\\u2022*]\\u200b\\s*")
@@ -376,7 +395,12 @@ def _blocks(children: list[_Node | str]) -> list[str]:
             blocks.append(text)
 
     for child in children:
-        if isinstance(child, _Node) and child.tag in _BLOCK_CONTAINERS:
+        if isinstance(child, _Node) and child.attrs.get("data-hatch-code-block") == "true":
+            flush()
+            rendered = _hatch_code_block(child)
+            if rendered:
+                blocks.append(rendered)
+        elif isinstance(child, _Node) and child.tag in _BLOCK_CONTAINERS:
             flush()
             blocks.extend(_blocks(child.children))
         elif isinstance(child, _Node) and _is_block(child):

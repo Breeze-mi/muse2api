@@ -180,6 +180,7 @@ with tempfile.TemporaryDirectory() as home:
     guard.attachments = lambda: []
     guard._agent_count = lambda: 0
     guard._send = lambda prompt: "clicked"
+    guard.page = SimpleNamespace(js=lambda script: None)
 
     def fake_wait(*args, baseline_sources=None, **kwargs):
         seen_baselines.append(set(baseline_sources))

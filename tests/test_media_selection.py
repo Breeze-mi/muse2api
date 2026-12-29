@@ -22,10 +22,22 @@ with tempfile.TemporaryDirectory(prefix='muse-media-test-', dir=Path.home(), ign
  engine=module.MuseEngine(cfg)
  try:
   engine.start();page=engine._open_page();engine.page=page
+  page.js('''document.body.innerHTML='<div class="hatch-chat-groupable-bubble hatch-agent-bubble-bg"><button onclick="window.oldRetry=true">现在再重试一次</button></div><div class="hatch-chat-groupable-bubble hatch-agent-bubble-bg"><button onclick="window.retryClicks++">现在再重试一次</button></div>';window.retryClicks=0;window.oldRetry=false;''')
+  assert engine._click_media_retry(1)=='现在再重试一次'
+  assert page.js('window.retryClicks')==1 and page.js('window.oldRetry') is False
+  assert engine._click_media_retry(1)=='' and page.js('window.retryClicks')==1
+  assert engine._click_media_retry(2)==''
   page.js('''document.body.innerHTML=`<div class="group/msg"><button><img class="outline-media-protection-border" src="data:image/png;base64,aW5wdXQ="></button></div>`;''')
   upload=engine.attachments()
   page.js('''document.body.innerHTML=`<div data-testid="hatch-chat-attachment-presentation-image"><img class="outline-media-protection-border" src="data:image/png;base64,b3V0cHV0"></div><div class="group/msg"><button><img class="outline-media-protection-border" src="data:image/png;base64,aW5wdXQ="></button></div>`;''')
   atts=engine.attachments()
+  page.js('''document.body.innerHTML='<div class="hatch-agent-bubble-bg" id="oldReply">Old reply</div>';
+    window.__muse2apiHistoricalMedia=new WeakSet([document.getElementById('oldReply')]);
+    document.getElementById('oldReply').innerHTML+='<div data-testid="hatch-chat-attachment-presentation-image"><img src="data:image/png;base64,b2xk"></div>';
+    document.body.insertAdjacentHTML('beforeend','<div class="hatch-agent-bubble-bg"><div data-testid="hatch-chat-attachment-presentation-image"><img src="data:image/png;base64,bmV3"></div></div>');''')
+  fresh=engine.attachments()
+  assert len(fresh)==1 and fresh[0]['src']=='data:image/png;base64,bmV3', 'Lazy-loaded images from old replies must be ignored'
+  page.js("delete window.__muse2apiHistoricalMedia")
   # A later unrelated bubble must not override the already selected media URL.
   page.js('''document.body.insertAdjacentHTML('beforeend','<div class="hatch-agent-bubble-bg"><img src="data:image/png;base64,d3Jvbmc="></div>');''')
   raw=page.js(module.MuseEngine._EXTRACT_JS % (json.dumps('data:image/png;base64,c2VsZWN0ZWQ='),json.dumps('image')),await_promise=True)

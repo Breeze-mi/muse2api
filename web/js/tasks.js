@@ -20,7 +20,7 @@ $('taskBody').addEventListener('click', e => {
 
 function _normTaskStatus(st){
   if (st === 'completed' || st === 'succeeded') return 'succeeded';
-  if (st === 'processing' || st === 'running') return 'processing';
+  if (st === 'processing' || st === 'running' || st === 'in_progress') return 'processing';
   if (st === 'queued' || st === 'pending') return 'queued';
   if (st === 'failed' || st === 'error') return 'failed';
   return st || '';
@@ -137,7 +137,14 @@ function renderTasks(){
       <td>${out}</td>
       <td><button class="danger mini icon-btn" onclick="delTask('${item.id}')" title="删除" aria-label="删除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button></td>
     </tr>`;
-  }).join('');
+    }).join('');
+    for (const row of $('taskBody').querySelectorAll('tr')) {
+      const id = row.querySelector('[data-task-prompt]')?.dataset.taskPrompt;
+      const task = slice.find(item => item.id === id);
+      if (!task || !['processing','queued'].includes(_normTaskStatus(task.status))) continue;
+      const button = row.querySelector('button.danger');
+      if (button){ button.disabled = true; button.title = '任务尚未结束，暂不能删除记录'; }
+    }
 }
 
 function onTaskFilterChange(){ taskPage = 1; renderTasks(); }
@@ -170,11 +177,13 @@ async function loadTasks(){
   }
 }
 async function delTask(id){
+  const task = allTasks.find(item => item.id === id);
+  if (task && ['processing','queued'].includes(_normTaskStatus(task.status))) return toast('任务尚未结束，暂不能删除记录', 'warn');
   try{ await api('/admin/tasks/' + id, {method:'DELETE'}); loadTasks(); }
   catch(e){ toast('删除失败：' + e.message, 'bad'); }
 }
 async function clearTasks(){
-  if (!confirm('确定清空全部任务记录？（已生成的媒体文件不会被删除）')) return;
+  if (!confirm('确定清空已结束的任务记录？未完成任务将保留，媒体文件不会被删除。')) return;
   try{
     const r = await api('/admin/tasks/clear', {method:'POST', body: JSON.stringify({keep: 0})});
     toast(`已清空 ${r.removed} 条记录`, 'ok'); loadTasks();

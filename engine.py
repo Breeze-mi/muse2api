@@ -1506,12 +1506,62 @@ class MuseEngine:
         return out
 
     # ---------------- 附件（生成结果） ----------------
+    _MEDIA_TURN_SCOPE_JS = r"""
+        function mediaInTurn(el){
+            if(!el || el.closest('form,aside,nav,[role="navigation"],[role="dialog"],'
+                +'[aria-modal="true"],[data-hatch-media-lightbox]')) return false;
+            var turn=window.__muse2apiMediaTurn;
+            if(!turn) return true;
+            var message=el.closest('[data-message-id]');
+            if(message && (turn.historyIds.indexOf(message.getAttribute('data-message-id'))!==-1
+                || message.getAttribute('data-message-role')==='user')) return false;
+            var user=turn.user;
+            if(!user || !user.isConnected){
+                var matches=[...document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]')]
+                    .filter(function(b){return /chat-user-bubble/.test(b.className||'')
+                        && (b.innerText||'').replace(/^(?:你|You)\s*[:：]\s*/i,'')
+                            .replace(/\s+/g,' ').trim()===turn.prompt;});
+                user=matches.find(function(b){var m=b.closest('[data-message-id]');
+                    return m && (turn.userMessageId
+                        ? m.getAttribute('data-message-id')===turn.userMessageId
+                        : turn.historyIds.indexOf(m.getAttribute('data-message-id'))===-1);})
+                    || matches[turn.previousMatches]||null;
+                if(user){
+                    turn.user=user;
+                    var userMessage=user.closest('[data-message-id]');
+                    if(userMessage) turn.userMessageId=userMessage.getAttribute('data-message-id');
+                }
+            }
+            if(!user) return false;
+            if((turn.historyIds.length || turn.userMessageId) && !message) return false;
+            var position=user.compareDocumentPosition(el);
+            return !(position&Node.DOCUMENT_POSITION_DISCONNECTED)
+                && !!(position&Node.DOCUMENT_POSITION_FOLLOWING) && !user.contains(el);
+        }
+    """
+
+    _BEGIN_MEDIA_TURN_JS = r"""(function(prompt){
+        var normalized=prompt.replace(/\s+/g,' ').trim();
+        var bubbles=[...document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]')];
+        var previousMatches=bubbles.filter(function(b){return /chat-user-bubble/.test(b.className||'')
+            && (b.innerText||'').replace(/^(?:你|You)\s*[:：]\s*/i,'')
+                .replace(/\s+/g,' ').trim()===normalized;}).length;
+        window.__muse2apiMediaTurn={prompt:normalized,previousMatches:previousMatches,user:null,
+            historyIds:[...document.querySelectorAll('[data-message-id]')]
+                .map(function(m){return m.getAttribute('data-message-id');}),userMessageId:null};
+        window.__muse2apiHistoricalMedia=new WeakSet([...document.querySelectorAll(
+            'div[class*="hatch-chat-groupable-bubble"],[data-testid^="hatch-chat-attachment-presentation-"]')]);
+    })(%s)"""
+
     _ATT_JS = (
-        "(function(){"
+        "(function(){" + _MEDIA_TURN_SCOPE_JS +
         "var list = []; var seen = new Set();"
         "function addEl(el, tid){"
         "  if(!el || seen.has(el)) return;"
         "  seen.add(el);"
+        "  if(!mediaInTurn(el)) return;"
+        "  var old = window.__muse2apiHistoricalMedia;"
+        "  if(old){for(var p=el;p;p=p.parentElement){if(old.has(p))return;}}"
         "  if(el.closest('form, [class*=chat-user-bubble], [class*=\"group/msg\"]')) return;"
         "  if(el.closest('[data-testid*=presentation-file]')) return;"
         "  var v = el.querySelector('video') || (el.tagName === 'VIDEO' ? el : null);"
@@ -1734,7 +1784,6 @@ class MuseEngine:
         t_start = time.time()
         stable_src, stable_n = "", 0
         last_txt, txt_stable = "", 0
-        claim_txt, claim_since = "", 0.0
         refusal_last, refusal_stable = "", 0
         quota_last, quota_stable = "", 0
         seen_stop = False
@@ -1746,6 +1795,10 @@ class MuseEngine:
         option_clicks = 0
         option_txt, option_stable = "", 0
         option_retry_at = 0.0
+        retry_count = 0
+        retry_probe_at = 0.0
+        retry_text, retry_stable = "", 0
+        retry_grace_until = 0.0
         while time.time() < deadline:
             if stop_event is not None and stop_event.is_set():
                 raise MuseGenerationError("客户端已断开连接，终止生成任务")
@@ -1844,11 +1897,15 @@ class MuseEngine:
                     var picked = turn.length ? turn : bs.slice(-1);
                     var turnTxt = picked.map(function(b){return (b.innerText||'').trim();})
                         .filter(Boolean).join('\\n');
+                    var texts = turn.map(function(b){return (b.innerText||'').trim();}).filter(Boolean);
                     var hasStop = !!(document.querySelector('[data-testid="hatch-composer-stop-button"]')
                         || document.querySelector('button[aria-label*="Stop" i]')
-                        || document.querySelector('button[aria-label*="停止"]'));
+                        || document.querySelector('button[aria-label*="停止"]'))
+                        || picked.some(function(b){return !!b.querySelector(
+                            '[data-hatch-loading-state="chat_message"],[data-hatch-markdown-streaming="true"]');});
                     var tail = document.body ? (document.body.innerText||'').slice(-1200) : '';
                     return JSON.stringify({cnt: bs.length, txt: turnTxt, stop: hasStop, tail: tail,
+                        latest_txt: texts.length ? texts[texts.length-1] : '',
                         path: location.pathname || '', href: location.href || ''});
                 })(%d)""" % max(0, int(base_agent_cnt)))
                 st = json.loads(st_raw) if st_raw else {}
@@ -1856,7 +1913,7 @@ class MuseEngine:
                 st = {}
             tail = st.get("tail") or ""
             cur_cnt = int(st.get("cnt") or 0)
-            cur_txt = st.get("txt") or ""
+            cur_txt = st.get("latest_txt") or st.get("txt") or ""
             has_stop = bool(st.get("stop"))
             path = st.get("path") or ""
             seen_stop = seen_stop or has_stop
@@ -1893,6 +1950,32 @@ class MuseEngine:
                 raise MuseDeliveryError(
                     "提示词未成功送达后端（Still sending / Delivery not confirmed），终止等待并重试")
 
+            # A failed upstream render may expose "现在再重试一次". Retry once
+            # inside this conversation, only for a confirmed transient service error.
+            # Keep the original deadline; ordinary progress never triggers a retry.
+            if (expect == "video" and cur_cnt > base_agent_cnt and cur_txt
+                    and not has_stop
+                    and self._media_service_busy(cur_txt) and retry_count == 0
+                    and self._MEDIA_RETRY_FAILURE_RE.search(cur_txt)
+                    and not re.search(r"生成(?:了)?(?:视频)?(?:提示词|脚本|文案)|定时任务|scheduled\s+task", cur_txt, re.I)):
+                if cur_txt == retry_text:
+                    retry_stable += 1
+                else:
+                    retry_text, retry_stable = cur_txt, 0
+                if retry_stable >= 3 and time.time() >= retry_probe_at:
+                    retry_probe_at = time.time() + 3.0
+                    clicked = self._click_media_retry(base_agent_cnt)
+                    if clicked:
+                        retry_count = 1
+                        retry_grace_until = time.time() + 45.0
+                        last_txt, txt_stable = "", 0
+                        log.info("【视频重试】上游繁忙，已在本次旁聊点击一次 %s，继续等待媒体；总时限不变", clicked)
+                        continue
+            else:
+                retry_text, retry_stable = "", 0
+            if retry_count and self._media_service_busy(cur_txt) and time.time() < retry_grace_until:
+                continue  # Give the click time to produce a new assistant reply.
+
             # 新版 muse 在会话没有 MuseGate 视频连接时，助手会只回一段文字并给出选项
             # （「等 Muse 通道可用再生成…」/「仅本次改用内置通道生成…」），不点就永远等不到附件。
             # 视频任务里自动点「内置通道」，点了之后继续等真正的视频。
@@ -1910,7 +1993,6 @@ class MuseEngine:
                         option_clicks += 1
                         option_txt, option_stable = "", 0
                         last_txt, txt_stable = "", 0
-                        claim_txt, claim_since = "", 0.0
                         refusal_last, refusal_stable = "", 0
                         log.info("【视频通道】助手只回了文字并给出通道选项，已自动点击: %s", clicked)
             else:
@@ -1951,55 +2033,40 @@ class MuseEngine:
                 else:
                     quota_last, quota_stable = "", 0
 
-                # Media-status text can precede a real attachment; do not fail on it.
-                # Completion claims ("成品好了"/"视频已生成") with no media card yet get a
-                # bounded 30s grace window (still polled every 0.6s) so late cards mount
-                # immediately while genuinely missing attachments fail over cleanly.
-                if (not pending_card and media_att_cnt <= base_att_cnt
-                        and self._media_completion_claim(cur_txt)):
-                    txt_stable = 0
-                    if cur_txt == claim_txt:
-                        if claim_since and time.time() - claim_since >= self._COMPLETION_CLAIM_GRACE_SEC:
-                            clean = self._clean_model_text(cur_txt)
+                # Both progress and completion prose can precede the actual media
+                # by minutes. Only a playable attachment completes the task; keep
+                # polling to its original deadline, without resubmitting generation.
+                is_media_report = self._media_status_pending(cur_txt) or (
+                    pending_card and not self._media_service_busy(cur_txt)
+                    and not re.search(r"失败|无法|不能|不支持|未能|failed|unable|cannot", cur_txt, re.I))
+                if not is_media_report:
+                    if cur_txt == last_txt:
+                        txt_stable += 1
+                    else:
+                        last_txt, txt_stable = cur_txt, 0
+                    if txt_stable >= 15 and elapsed > 8.0:
+                        clean = self._clean_model_text(cur_txt)
+                        if self._media_quota_exhausted(cur_txt):
+                            if self._QUOTA_EXHAUSTED_WEEKLY_RE.search(cur_txt):
+                                raise MuseQuotaExhaustedError(f"视频周额度已耗尽（恢复时间未知）: {clean}")
+                            raise MuseQuotaExhaustedError(f"账号视频/媒体额度已耗尽: {clean}")
+                        if self._media_service_busy(cur_txt):
+                            raise MuseServiceBusyError(
+                                f"Muse 媒体服务暂时不可用（上游过载/503），本次未生成媒体: {clean}")
+                        if re.search(
+                                r"This message couldn['’]t be displayed|"
+                                r"Message formatting couldn['’]t load|"
+                                r"\bScheduled\s+task\b|\bView\s+scheduled\s+task\b",
+                                cur_txt, re.I):
                             raise MuseGenerationError(
-                                f"模型宣称成品已生成但超过 {int(self._COMPLETION_CLAIM_GRACE_SEC)} 秒未出现媒体附件，终止等待并重试: {clean}"
-                            )
-                    else:
-                        claim_txt, claim_since = cur_txt, time.time()
+                                f"单账号返回异常或触发风控拦截（已切换账号重试）: {clean}")
+                        raise MuseModelRefusalError(
+                            f"模型未生成媒体，仅返回文本: {clean}")
                 else:
-                    claim_txt, claim_since = "", 0.0
-                    is_media_report = self._media_status_pending(cur_txt) or (
-                        pending_card and not self._media_service_busy(cur_txt)
-                        and not re.search(r"失败|无法|不能|不支持|未能|failed|unable|cannot", cur_txt, re.I))
-                    if not is_media_report:
-                        if cur_txt == last_txt:
-                            txt_stable += 1
-                        else:
-                            last_txt, txt_stable = cur_txt, 0
-                        if txt_stable >= 15 and elapsed > 8.0:
-                            clean = self._clean_model_text(cur_txt)
-                            if self._media_quota_exhausted(cur_txt):
-                                if self._QUOTA_EXHAUSTED_WEEKLY_RE.search(cur_txt):
-                                    raise MuseQuotaExhaustedError(f"视频周额度已耗尽（恢复时间未知）: {clean}")
-                                raise MuseQuotaExhaustedError(f"账号视频/媒体额度已耗尽: {clean}")
-                            if self._media_service_busy(cur_txt):
-                                raise MuseServiceBusyError(
-                                    f"Muse 媒体服务暂时不可用（上游过载/503），本次未生成媒体: {clean}")
-                            if re.search(
-                                    r"This message couldn['’]t be displayed|"
-                                    r"Message formatting couldn['’]t load|"
-                                    r"\bScheduled\s+task\b|\bView\s+scheduled\s+task\b",
-                                    cur_txt, re.I):
-                                raise MuseGenerationError(
-                                    f"单账号返回异常或触发风控拦截（已切换账号重试）: {clean}")
-                            raise MuseModelRefusalError(
-                                f"模型未生成媒体，仅返回文本: {clean}")
-                    else:
-                        txt_stable = 0
+                    txt_stable = 0
             else:
                 txt_stable = 0
                 quota_last, quota_stable = "", 0
-                claim_txt, claim_since = "", 0.0
 
             # Muse accepted the click but never created a thread. Requiring a completed
             # Stop-button lifecycle, an idle page, no messages/attachments and /thread/new
@@ -2016,22 +2083,25 @@ class MuseEngine:
     # 2026-12-13 起 muse 聊天里的视频附件只画封面（data-hatch-video-ready="false"，
     # 里面只有 <img>），<video> 要点开查看器（role=dialog）才挂载。封面绝不能当成品交付，
     # 所以这里点开查看器、等对话框里出现真正可播放的 <video> 再返回它的源。
-    _OPEN_VIDEO_VIEWER_JS = r"""(function(src){
-      var img=[...document.querySelectorAll('img')].find(function(m){return (m.currentSrc||m.src||'')===src;});
+    _OPEN_VIDEO_VIEWER_JS = (r"""(function(src){""" + _MEDIA_TURN_SCOPE_JS + r"""
+      var img=[...document.querySelectorAll('img')].find(function(m){
+        return (m.currentSrc||m.src||'')===src && mediaInTurn(m);});
       if(!img) return 'no-poster';
       var box=img.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
       var b=img.closest('button,[role=button]');
       if(!b||!box||!box.contains(b)) return 'no-button';
       if(b.disabled||b.getAttribute('aria-disabled')==='true') return 'disabled';
       b.click(); return 'clicked';
-    })(%s)"""
+    })(%s)""")
     _VIEWER_VIDEO_JS = r"""(function(stale){
       var best=null;
       document.querySelectorAll('video').forEach(function(v){
         var s=v.currentSrc||v.src||'';
         if(!s||stale.indexOf(s)!==-1) return;
         // 只认查看器对话框里的视频：聊天缩略图和侧栏历史预览里的 <video> 都不算
-        if(!v.closest('[role=dialog],[aria-modal=true]')) return;
+        var dialog=v.closest('[role=dialog],[aria-modal=true]');
+        if(!dialog || !dialog.getClientRects().length || getComputedStyle(dialog).visibility==='hidden'
+          || dialog.tagName==='DIALOG' && !dialog.open) return;
         if(!(v.videoWidth>0)||!(v.videoHeight>0)) return;
         if(!(v.duration>0)||!isFinite(v.duration)) return;
         var area=v.videoWidth*v.videoHeight;
@@ -2048,6 +2118,14 @@ class MuseEngine:
     def _open_video_viewer(self, poster_src: str, timeout: float = 25.0) -> dict | None:
         """点开视频封面，在查看器里等真正可播放的 <video>；取不到就关掉查看器返回 None。"""
         if not self.page:
+            return None
+        # A still-open viewer can display an old clip under a fresh blob URL.
+        # Close it before clicking the exact card belonging to this user turn.
+        self._close_viewer()
+        try:
+            if self.page.js(self._DIALOG_OPEN_JS):
+                return None
+        except Exception:
             return None
         # 上一个任务若残留了查看器，它里面的旧视频不算本次结果
         try:
@@ -2084,6 +2162,43 @@ class MuseEngine:
             log.warning("查看器里没有出现可播放的视频，继续等待")
             return None
         return best
+
+    _MEDIA_RETRY_OPTION_JS = r"""(function(base){
+      var bs=[...document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]')]
+        .filter(function(b){return /hatch-agent-bubble-bg/.test(b.className||'');}).slice(base);
+      var replies=bs.filter(function(b){return (b.innerText||'').trim();});
+      if(!replies.length)return '';
+      var last=replies[replies.length-1];
+      var seen=window.__muse2apiRetriedButtons||(window.__muse2apiRetriedButtons=new WeakSet());
+      var hits=[...last.querySelectorAll('button,[role="button"],[role="option"],[role="menuitem"]')].filter(function(e){
+        var t=(e.innerText||e.textContent||'').replace(/\s+/g,' ').trim();
+        return /^(?:现在)?(?:再)?重试(?:一次|生成)?$|^重新生成$|^(?:retry(?: now)?|try again)$/i.test(t)
+          && !seen.has(e) && !e.disabled && e.getAttribute('aria-disabled')!=='true'
+          && e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
+      });
+      var best=hits.find(function(e){return !hits.some(function(o){return o!==e&&e.contains(o);});});
+      if(!best)return '';
+      best.scrollIntoView({block:'center'});
+      var r=best.getBoundingClientRect();
+      if(!r.width||!r.height||r.bottom<=0||r.top>=innerHeight)return '';
+      seen.add(best);
+      return JSON.stringify({t:(best.innerText||best.textContent||'').trim(),x:r.left+r.width/2,y:r.top+r.height/2});
+    })(%d)"""
+
+    def _click_media_retry(self, base_agent_cnt: int) -> str:
+        try:
+            raw = self.page.js(self._MEDIA_RETRY_OPTION_JS % max(0, int(base_agent_cnt)))
+            info = json.loads(raw or "{}")
+            if not info.get("t") or info.get("x") is None or info.get("y") is None:
+                return ""
+            # One trusted click, with no speculative second click or composer resend.
+            for kind in ("mousePressed", "mouseReleased"):
+                self.page.send("Input.dispatchMouseEvent", {"type": kind, "x": info["x"], "y": info["y"],
+                                                          "button": "left", "clickCount": 1})
+            return info["t"]
+        except Exception as exc:
+            log.debug("media retry click: %s", type(exc).__name__)
+            return ""
 
     _BUILTIN_OPTION_JS = r"""(function(){
       var bs=[].slice.call(document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]'))
@@ -2202,11 +2317,14 @@ class MuseEngine:
     # bubble ("已按…生成启动…完成后交付" / "按 brief 生成：…") and the result with
     # the video card in a later bubble. The first bubble is not a refusal.
     _MEDIA_PROGRESS_RE = re.compile(
-        r"(?:已|已经|正在|开始|启动|提交|排队|按|按照|根据)[^。！？!?\n]{0,48}(?:生成|制作|渲染|创作)|"
+        r"(?:已|已经|正在|开始|启动|提交|排队|按|按照|根据)[^。！？!?\n]{0,48}(?:生成|制作|渲染|创作|编辑|修改|续拍|延长)|"
         # Short acknowledgements can finish before the video card arrives minutes later.
         r"(?:这就|现在就|马上|立即|即刻)\s*(?:直接\s*)?(?:生成|制作|渲染|创作|直出)|"
         r"(?:开始|正在|启动)\s*(?:直接\s*)?直出|"
-        r"^(?:收到[，,。]\s*)?(?:视频|影片|短片|图片|图像)?(?:生成|渲染)中(?:[，,。.!！…\s]|$)|"
+        r"^(?:(?:收到|好的|好|明白)[，,。！!：:\s]*)?(?:直接\s*)?"
+        r"(?:视频|影片|短片|图片|图像)?(?:生成|制作|渲染|编辑|修改|续拍)中(?:[，,。.!！…\s]|$)|"
+        r"(?:^|[，,。！!；;]\s*)(?:我(?:会|将)?\s*)?(?:直接|马上|立即|现在|这就|即刻)\s*"
+        r"(?:开始\s*)?(?:生成|制作|渲染|创作|直出|编辑|修改|续拍|延长)|"
         r"(?:生成|渲染|制作)[^。！？!?\n]{0,12}(?:启动|开始|已提交|排队|进行中|执行中)|"
         r"(?:生成|渲染|制作)(?:完成|好|结束)?(?:后|之后)[^。！？!?\n]{0,30}"
         r"(?:交付|发给你|发你|核验|返回|提供|发送)|"
@@ -2250,18 +2368,19 @@ class MuseEngine:
             return False
         # Allow "按分镜脚本分段生成..." without triggering bare "脚本/计划" prompt-only block
         probe = re.sub(r"按(?:照)?(?:上述|你的|分镜|分段)?(?:脚本|计划)", "按要求", clean)
+        if re.search(r"正在[^。！？]{0,48}(?:生成|渲染|制作)|已(?:经)?(?:重新)?提交[^。！？]{0,32}生成", probe):
+            probe = probe.replace("自动重试", "重试")
         if cls._MEDIA_PROGRESS_BLOCK_RE.search(probe):
             return False
         return bool(cls._MEDIA_PROGRESS_RE.search(probe) or cls._MEDIA_SEGMENT_WORK_RE.search(probe))
 
-    _COMPLETION_CLAIM_GRACE_SEC = 30.0
     _MEDIA_NEGATED_RE = re.compile(
         r"[?？]\s*$|(?:生成|撰写|制作)(?:了)?(?:视频|图片|图像)?(?:提示词|文案|脚本|清单|计划|标题)|"
         r"\b(?:generating|creating)\s+(?:(?:a|the|your|video|image)\s+){0,3}(?:prompt|script|plan|outline)\b|"
-        r"(?:scheduled\s+task|定时任务|自动重试|this message couldn['’]t be displayed|message formatting couldn['’]t load)|"
+        r"(?:scheduled\s+task|定时任务|this message couldn['’]t be displayed|message formatting couldn['’]t load)|"
         r"(?:不支持|不允许|未获授权|违规|not allowed|not supported|refused)|"
         r"(?:未|没(?:有)?|无法|不能|未能)[^。！？!?\n]{0,16}(?:生成|制作|提供|完成|交付)|"
-        r"(?:生成|制作|渲染|处理)[^。！？!?\n]{0,12}(?:失败|未成功)|"
+        r"(?:生成|制作|渲染|处理|编辑|修改|续拍)[^。！？!?\n]{0,12}(?:失败|未成功)|"
         r"\b(?:not|never|hasn['’]t|wasn['’]t|isn['’]t)\s+(?:(?:be|been|successfully)\s+){0,3}"
         r"(?:generated|created|completed|ready)|"
         r"\b(?:no|without)\s+(?:video|clip|image|picture|animation)\b"
@@ -2334,12 +2453,22 @@ class MuseEngine:
         r"额度|积分|credits?\b|quota|上限|limit reached",
         re.I)
 
+    _MEDIA_RETRY_FAILURE_RE = re.compile(
+        r"(?:未|没(?:有)?|无法|不能|未能)[^。！？!?.\n]{0,20}(?:生成|完成|出片|交付|提供)|"
+        r"(?:生成|制作|渲染|处理|编辑|续拍)[^。！？!?.\n]{0,16}(?:失败|未成功)|"
+        r"(?:没|未)出(?:成品|片)|没有[^。！？!?.\n]{0,12}(?:成品|可交付|可播放)|"
+        r"暂时不可用|服务端失败|\b50[234]\b|service unavailable|"
+        r"\b(?:failed|could not|couldn['’]t|cannot|unable)\b[^.\n]{0,50}(?:generat|creat|render|provid|video)|"
+        r"\b(?:video|render|generation)\b[^.\n]{0,40}(?:failed|not produced|no output)", re.I)
+
     @classmethod
     def _media_service_busy(cls, text: str) -> bool:
         """True only when the reply blames a temporary outage of Muse's media service."""
         clean = cls._clean_model_text(text, limit=2000)
         if not clean or cls._SERVICE_BUSY_EXCLUDE_RE.search(clean):
             return False
+        if cls._MEDIA_PROGRESS_RE.search(clean) and not cls._MEDIA_RETRY_FAILURE_RE.search(clean):
+            return False  # A busy-but-active render is a progress report, not an outage.
         return bool(cls._SERVICE_BUSY_RE.search(clean))
 
     @classmethod
@@ -2426,7 +2555,9 @@ class MuseEngine:
         "var html=selected.map(function(b){return '<div>'+(b.innerHTML||'')+'</div>';}).join('');"
         "var stop=!!(document.querySelector('[data-testid=\"hatch-composer-stop-button\"]')"
         "||document.querySelector('button[aria-label*=\"Stop\" i]')"
-        "||document.querySelector('button[aria-label*=\"停止\"]'));"
+        "||document.querySelector('button[aria-label*=\"停止\"]'))"
+        "||selected.some(function(b){return !!b.querySelector('[data-hatch-loading-state=\"chat_message\"],"
+        "[data-hatch-markdown-streaming=\"true\"]');});"
         "return JSON.stringify({cnt:nonEmpty.length,total:bs.length,txt:txt,html:html,stop:stop});})(%d)"
     )
 
@@ -2482,12 +2613,16 @@ class MuseEngine:
         回复结束/中断后清理临时文件；纯文本调用保持原路径、零额外开销。
         """
         timeout = int(timeout or getattr(self.cfg, "chat_timeout", 300))
+        deadline = time.monotonic() + timeout
         self.ensure_page(cookies, expires, account_id=account_id)
         self.reset_thread(for_chat=True)
         refs = list(reference_images or [])
         upload = self._attach_images(refs) if refs else None
         try:
-            yield from self._chat_stream_turn(prompt, timeout, stop_event)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MuseGenerationError("对话准备超时，未发送提示词")
+            yield from self._chat_stream_turn(prompt, remaining, stop_event)
         finally:
             self._chat_reply_start = None
             if upload:
@@ -2593,15 +2728,16 @@ class MuseEngine:
     # muse.ai 2026-11-19 起聊天气泡里只画一张约 498px 宽的缩略图（blob:，usage=thumbnail），
     # 原图要等用户点开图片查看器时才经网关取回。图片任务在这里点开查看器、取更大的那张，再关掉。
     # 只对看起来是缩略图的结果做（长边 < 1000）；查看器打不开或没有更大的图就退回缩略图并记日志。
-    _OPEN_VIEWER_JS = r"""(function(src){
-      var img=[...document.querySelectorAll('img')].find(function(m){return (m.currentSrc||m.src||'')===src;});
+    _OPEN_VIEWER_JS = (r"""(function(src){""" + _MEDIA_TURN_SCOPE_JS + r"""
+      var img=[...document.querySelectorAll('img')].find(function(m){
+        return (m.currentSrc||m.src||'')===src && mediaInTurn(m);});
       if(!img) return 'no-thumbnail';
       var box=img.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
       var b=img.closest('button,[role=button]');
       if(!b||!box||!box.contains(b)) return 'no-button';
       if(b.disabled||b.getAttribute('aria-disabled')==='true') return 'disabled';
       b.click(); return 'clicked';
-    })(%s)"""
+    })(%s)""")
     _PRE_VIEWER_IMGS_JS = (
         "JSON.stringify([].slice.call(document.querySelectorAll('img')).map(function(m){"
         "return m.currentSrc||m.src||'';}).filter(Boolean))"
@@ -2612,7 +2748,9 @@ class MuseEngine:
         var s=m.currentSrc||m.src||'';
         if(!s||s===src||stale.indexOf(s)!==-1||!m.complete||!(m.naturalWidth>minW)) return;
         // 只认查看器弹窗内新挂载的原图，排除用户多参考图气泡、聊天缩略图及侧栏预览（#100）
-        if(!m.closest('[role=dialog],[aria-modal=true],[data-hatch-media-lightbox]')) return;
+        var dialog=m.closest('[role=dialog],[aria-modal=true],[data-hatch-media-lightbox]');
+        if(!dialog || !dialog.getClientRects().length || getComputedStyle(dialog).visibility==='hidden'
+          || dialog.tagName==='DIALOG' && !dialog.open) return;
         if(m.closest('form,[class*=chat-user-bubble],[class*="group/msg"],[data-testid^="hatch-chat-attachment-presentation-"]')) return;
         var area=m.naturalWidth*m.naturalHeight;
         if(!best||area>best.area) best={src:s,w:m.naturalWidth,h:m.naturalHeight,area:area,dialog:true};
@@ -2630,6 +2768,12 @@ class MuseEngine:
         src = att.get("src") or ""
         w, h = int(att.get("w") or 0), int(att.get("h") or 0)
         if not src or not w or max(w, h) >= 1000:
+            return None
+        self._close_viewer()
+        try:
+            if self.page.js(self._DIALOG_OPEN_JS):
+                return None
+        except Exception:
             return None
         try:
             stale_raw = self.page.js(self._PRE_VIEWER_IMGS_JS)
@@ -2665,13 +2809,15 @@ class MuseEngine:
         return best
 
     _CLOSE_VIEWER_BTN_JS = (
-        "(function(){var d=document.querySelector('[role=dialog],[aria-modal=true]');"
+        "(function(){var d=[...document.querySelectorAll('[role=dialog],[aria-modal=true],[data-hatch-media-lightbox]')]"
+        ".find(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&(e.tagName!=='DIALOG'||e.open));"
         "if(!d)return 'none';"
         "var b=d.querySelector('button[aria-label=\"Close\" i],button[aria-label*=\"close\" i],"
         "button[aria-label*=\"关闭\"]');"
         "if(!b)return 'no-button';b.click();return 'clicked';})()"
     )
-    _DIALOG_OPEN_JS = "!!document.querySelector('[role=dialog],[aria-modal=true]')"
+    _DIALOG_OPEN_JS = ("[...document.querySelectorAll('[role=dialog],[aria-modal=true],[data-hatch-media-lightbox]')]"
+                      ".some(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&(e.tagName!=='DIALOG'||e.open))")
 
     def _close_viewer(self):
         """关掉媒体查看器。
@@ -2715,9 +2861,9 @@ class MuseEngine:
         before = set(os.listdir(directory))
         # ponytail: fail closed when the selected result has no local download;
         # never click an unrelated/global button that can return the upload.
-        clicked = self.page.js("""(function(src){
+        clicked = self.page.js(("""(function(src){""" + self._MEDIA_TURN_SCOPE_JS + """
             var media=[...document.querySelectorAll('img,video')]
-                .find(m=>(m.currentSrc||m.src||'')===src);
+                .find(m=>(m.currentSrc||m.src||'')===src && mediaInTurn(m));
             var node=media && media.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
             if(!node) return 'none';
             node=node.closest('[class*="group/widget-presentation"]')||node;
@@ -2725,7 +2871,7 @@ class MuseEngine:
                 .find(x=>/下载|保存|download/i.test(x.getAttribute('aria-label')||''));
             if(!b) return 'none';
             b.click();return 'ok';
-        })(%s)""" % json.dumps(src))
+        })(%s)""") % json.dumps(src))
         if clicked == "none":
             return None
         deadline = time.time() + timeout
@@ -3143,11 +3289,17 @@ class MuseEngine:
 
     def _generate_attached(self, prompt: str, expect: str, deadline: float,
                            on_progress, stop_event, upload_hashes: set) -> dict:
+        # Read the whole history before installing this request's boundary. A
+        # previous turn guard must not hide old sources from the new baseline.
+        self.page.js("delete window.__muse2apiMediaTurn;delete window.__muse2apiHistoricalMedia")
         atts_before = self.attachments()
         baseline_sources = {a.get(k) for a in atts_before for k in ("src", "vSrc", "iSrc") if a.get(k)}
         base = atts_before[-1] if atts_before else {}
         baseline_src = base.get("src") or ""
         base_agent_cnt = self._agent_count()
+        # Media cards are often siblings of assistant text, and history may
+        # re-render with fresh nodes/blob URLs. Require the submitted user turn.
+        self.page.js(self._BEGIN_MEDIA_TURN_JS % json.dumps(prompt))
         if time.monotonic() >= deadline:
             raise MuseGenerationError("任务准备超时，已停止发送")
         if self._send(prompt) not in ("clicked", "enter-sent"):

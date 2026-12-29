@@ -31,6 +31,29 @@ def remote(url,**kwargs):
                       'html_url':'https://example.invalid/commit'}])
 
 class ReleaseIntegrationTests(unittest.TestCase):
+    def test_chat_wait_sends_heartbeat_and_cleans_up(self):
+        store=Store(app.CFG);store.accounts=[];store.tasks={}
+        account=store.add_account({'hatch_sess':'fixture'},'fixture')
+        pool=app.AccountPoolManager(store);lock=app.ConcurrencyLock(1)
+        entered=threading.Event();release=threading.Event()
+        def delayed(*args,**kwargs):
+            entered.set()
+            if not release.wait(2):raise RuntimeError('fixture timed out')
+            yield 'ok'
+        with patch.object(app,'store',store),patch.object(app,'ACCOUNT_POOL',pool),patch.object(app,'GEN_LOCK',lock), \
+             patch.object(app,'_renew_and_persist',return_value=None),patch.object(app,'_sync_cookies'), \
+             patch.object(app.engine,'start'),patch.object(app.engine,'close_current_page'), \
+             patch.object(app.engine,'chat_stream',side_effect=delayed):
+            stream=app.safe_chat_stream(account['cookies'],'fixture',None,2,account['id'],heartbeat_interval=.01)
+            try:
+                self.assertIsNone(next(stream),'Wait must produce a heartbeat before the blocked generator completes')
+                self.assertTrue(entered.wait(1))
+                release.set()
+                self.assertEqual(list(stream),['ok'])
+            finally:
+                release.set();stream.close()
+            self.assertFalse(lock.locked());self.assertFalse(pool.busy_accounts)
+
     def test_remote_metadata_is_bound_to_the_reported_commit(self):
         seen=[]
         def get(url,**kw):seen.append(url);return remote(url,**kw)
@@ -41,11 +64,33 @@ class ReleaseIntegrationTests(unittest.TestCase):
         self.assertTrue(any('/'+COMMIT+'/version.json' in url for url in seen),seen)
 
     def test_git_worktree_reports_its_real_commit(self):
-        expected=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()[:7]
-        with patch('requests.get',side_effect=remote),patch.dict(os.environ,{'MUSE2API_BUILD_SHA':''}):
-            data=app._check_update_sync(force=True)
+        with tempfile.TemporaryDirectory(prefix='m2a-version-git-') as home:
+            repository=Path(home)/'repository';repository.mkdir()
+            worktree=Path(home)/'worktree'
+            subprocess.run(['git','init','-b','main'],cwd=repository,check=True,capture_output=True)
+            subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+                '-c','commit.gpgsign=false','-c','core.hooksPath='+str(Path(home)/'empty-hooks'),
+                'commit','--allow-empty','-m','fixture'],cwd=repository,check=True,capture_output=True)
+            subprocess.run(['git','worktree','add','-b','review-fixture',str(worktree),'HEAD'],
+                           cwd=repository,check=True,capture_output=True)
+            expected=subprocess.check_output(['git','rev-parse','HEAD'],cwd=worktree,text=True).strip()[:7]
+            with patch('requests.get',side_effect=remote),patch.dict(os.environ,{'MUSE2API_BUILD_SHA':''}), \
+                 patch.object(app,'BASE_DIR',str(worktree)),patch.object(app,'_read_local_version',return_value={'version':'fixture'}):
+                data=app._check_update_sync(force=True)
         self.assertTrue(data['has_git'])
         self.assertEqual(data['local_sha'],expected)
+
+    def test_source_archive_without_git_reports_version(self):
+        with tempfile.TemporaryDirectory(prefix='m2a-version-archive-') as home:
+            with patch('requests.get',side_effect=remote),patch.dict(os.environ,{'MUSE2API_BUILD_SHA':''}), \
+                 patch.object(app,'BASE_DIR',home),patch.object(app,'_read_local_version',return_value={'version':'fixture'}), \
+                 patch.object(app,'_installed_sha_file',return_value=str(Path(home)/'missing-sha')), \
+                 patch.object(app,'_git') as git:
+                data=app._check_update_sync(force=True)
+            git.assert_not_called()
+        self.assertFalse(data['has_git'])
+        self.assertEqual(data['local_version'],'fixture')
+        self.assertEqual(data['local_sha'],'')
 
     def test_new_modules_are_in_docker_and_maintainer_copy_lists(self):
         docker=(ROOT/'Dockerfile').read_text()

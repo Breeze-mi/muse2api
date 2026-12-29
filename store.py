@@ -161,6 +161,10 @@ def _write(path: str, obj):
             os.unlink(tmp)
 
 
+class TaskRunningError(ValueError):
+    """An unfinished task must retain its record while its worker owns an account."""
+
+
 class Store:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -838,6 +842,8 @@ class Store:
     def delete_task(self, tid: str) -> bool:
         with _LOCK:
             if tid in self.tasks:
+                if self.tasks[tid].get("status") in ("queued", "processing", "running", "in_progress", "pending"):
+                    raise TaskRunningError("任务尚未结束，不能删除记录；请等待完成后删除")
                 self._preserve_task_media([self.tasks[tid]])
                 del self.tasks[tid]
                 _write(self.cfg.tasks_file, self.tasks)
@@ -848,7 +854,8 @@ class Store:
         with _LOCK:
             items = sorted(self.tasks.values(),
                            key=lambda t: t.get("created_at") or 0, reverse=True)
-            keep_ids = {t["id"] for t in items[:keep]}
+            keep_ids = {t["id"] for t in items[:keep]} | {t["id"] for t in items
+                if t.get("status") in ("queued", "processing", "running", "in_progress", "pending")}
             removed = len(self.tasks) - len(keep_ids)
             self._preserve_task_media(t for t in items if t["id"] not in keep_ids)
             self.tasks = {k: v for k, v in self.tasks.items() if k in keep_ids}
